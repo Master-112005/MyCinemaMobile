@@ -74,9 +74,17 @@ export function setFolders(folders) {
 
 const RESUME_LIMIT = 400;
 
+// The resume map is read on every saved tick and every rendered card. Keep the
+// parsed object around so playback doesn't JSON.parse localStorage several
+// times a second.
+let resumeCache = null;
+
 export function getResumeMap() {
-  const map = store.read('resume', {});
-  return map && typeof map === 'object' ? map : {};
+  if (!resumeCache) {
+    const map = store.read('resume', {});
+    resumeCache = map && typeof map === 'object' ? map : {};
+  }
+  return resumeCache;
 }
 
 export function getResume(id) {

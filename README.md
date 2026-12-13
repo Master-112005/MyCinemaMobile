@@ -134,13 +134,37 @@ the Android installer; in a browser it falls back to a normal download.
 | --- | --- |
 | Tap | Show or hide the controls (or play/pause, if *Tap to play or pause* is on) |
 | Double tap left / right | −10 s / +10 s |
-| **Press and hold left / right** | Rewind / fast-forward at **2×** while the finger stays down |
+| **Press and hold right** | Keep playing at **2×** until the finger lifts |
+| **Press and hold left** | Rewind the picture at **2×**, then continue from there |
 | Drag the timeline | Scrub, frame-accurate preview |
 | Drag down on the video | Nothing — the player does not page away |
 
-The hold gesture pauses playback while the finger is down, moves the playhead at
-2× wall-clock speed, shows the target time in the centre, and resumes exactly
-where it left off on release. A hold never registers as a tap or a double tap.
+Holding the right half is YouTube-style fast-forward: playback never pauses and
+never jumps, it simply runs at 2× with sound (and returns to the speed chosen in
+*Speed* on release). Holding the left half moves the paused picture backwards
+at the same 2× rate. Holding right on an already-paused video scrubs forward
+frame by frame without starting playback. Either way the centre pill counts
+through the time. A hold never registers as a tap or a double tap.
+
+## Staying smooth
+
+The chrome is deliberately frosted-looking but blur-free: `backdrop-filter` and
+`filter: blur()` are not used anywhere, because Android's WebView re-blurs the
+whole surface on every scroll frame. Solid translucent panels and radial
+gradients read the same at arm's length and cost nothing.
+
+- The library is built in a `DocumentFragment` and swapped in once, search input
+  is debounced (~110 ms), and the sticky-header state is coalesced to one
+  `requestAnimationFrame`.
+- Posters and MediaStore thumbnails run through a three-job queue, so a screenful
+  of cards cannot start a dozen decoders at once. Results are cached in memory
+  and in IndexedDB.
+- The resume map is parsed once and kept in memory; playback no longer
+  `JSON.parse`s it several times a second.
+- When a video lives in a folder the user added with the system picker,
+  `prepareStream` first tries the real file path (one byte probe). Playback
+  starts immediately instead of waiting for a full copy into the cache; only
+  documents behind a cloud provider are copied.
 
 ## Media model
 

@@ -66,7 +66,6 @@ body {
     radial-gradient(ellipse 100% 60% at 96% 112%, rgba(173, 145, 127, 0.10), transparent 42%),
     radial-gradient(ellipse 80% 50% at 50% 50%, rgba(255, 255, 255, 0.028), transparent 70%),
     linear-gradient(158deg, #1a1c20 0%, #0a0b0d 52%, #0d0e11 100%);
-  background-attachment: fixed;
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
     "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
@@ -80,30 +79,31 @@ body {
   user-select: none;
 }
 
-/* Ambient blooms, matching the desktop window shell. */
+/* Ambient blooms, matching the desktop window shell. Drawn as radial
+   gradients instead of `filter: blur()`: same soft look, no GPU blur pass on
+   every scroll frame. */
 .ambient {
   position: fixed;
   z-index: 0;
   border-radius: 50%;
-  filter: blur(70px);
   pointer-events: none;
   opacity: 0.9;
 }
 
 .ambient-one {
-  width: 210px;
-  height: 240px;
-  top: 90px;
-  left: -40px;
-  background: rgba(126, 142, 165, 0.16);
+  width: 300px;
+  height: 320px;
+  top: 40px;
+  left: -100px;
+  background: radial-gradient(circle, rgba(126, 142, 165, 0.16), transparent 70%);
 }
 
 .ambient-two {
-  width: 190px;
-  height: 210px;
-  right: -60px;
-  bottom: 80px;
-  background: rgba(150, 122, 104, 0.12);
+  width: 280px;
+  height: 300px;
+  right: -110px;
+  bottom: 30px;
+  background: radial-gradient(circle, rgba(150, 122, 104, 0.12), transparent 70%);
 }
 
 button,
@@ -170,8 +170,6 @@ svg {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.09),
     0 10px 26px rgba(0, 0, 0, 0.24);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
 }
 
 .icon-button {

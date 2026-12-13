@@ -8,8 +8,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.Size
@@ -76,6 +78,12 @@ class MyCinemaMediaPlugin : Plugin() {
 
     private val streamCache: File by lazy {
         File(context.cacheDir, "mycinema-streams").apply { mkdirs() }
+    }
+
+    // A small pool keeps a screenful of poster thumbnails from spawning a
+    // thread each and competing with playback for CPU.
+    private val worker = java.util.concurrent.Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "mycinema-media").apply { isDaemon = true }
     }
 
     private val updateCache: File by lazy {
@@ -351,9 +359,8 @@ class MyCinemaMediaPlugin : Plugin() {
         val uriString = call.getString("uri")
 
         if (!path.isNullOrBlank()) {
-            val file = File(path)
-            if (file.isFile && file.canRead()) {
-                call.resolve(JSObject().put("path", file.absolutePath))
+            readablePath(File(path))?.let { direct ->
+                call.resolve(JSObject().put("path", direct))
                 return
             }
         }
@@ -369,19 +376,88 @@ class MyCinemaMediaPlugin : Plugin() {
             return
         }
 
+        // A SAF document that lives on local storage usually maps straight to a
+        // real file. Serving that path means playback starts immediately
+        // instead of waiting for a full copy of the video.
+        directPathFor(Uri.parse(uriString))?.let { direct ->
+            call.resolve(JSObject().put("path", direct))
+            return
+        }
+
         background {
+            // Write to a .part file and rename at the end: an interrupted copy
+            // must not leave a truncated video that looks cache-complete.
+            val temp = File(target.parentFile, target.name + ".part")
             try {
+                temp.delete()
                 val uri = Uri.parse(uriString)
                 val input = context.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("cannot open $uriString")
                 input.use { source ->
-                    FileOutputStream(target).use { sink -> source.copyTo(sink, 1 shl 16) }
+                    FileOutputStream(temp).use { sink -> source.copyTo(sink, 1 shl 16) }
+                }
+                if (temp.length() <= 0L) throw IllegalStateException("copied an empty file")
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
                 }
                 call.resolve(JSObject().put("path", target.absolutePath))
             } catch (error: Exception) {
+                temp.delete()
                 call.reject("could not open this video", error)
             }
         }
+    }
+
+    /**
+     * A path is only useful if the WebView's local server can actually open it.
+     * `canRead()` passes on Android 13+ even when the FUSE layer will refuse the
+     * read, so probe one byte before trusting the path.
+     */
+    private fun readablePath(file: File): String? {
+        if (!file.isFile || !file.canRead()) return null
+        return runCatching {
+            java.io.FileInputStream(file).use { it.read() }
+            file.absolutePath
+        }.getOrNull()
+    }
+
+    /**
+     * Best-effort map from a `content://` document to a readable file path.
+     *
+     * SAF document ids for local storage look like `primary:Movies/foo.mp4`
+     * (or `raw:/storage/...` from the Downloads provider). When the file is
+     * readable — which it is for local media with the storage permission — the
+     * WebView can play it without any copy. Cloud providers return null and
+     * fall back to the cached copy.
+     */
+    private fun directPathFor(uri: Uri): String? {
+        val candidate = when (uri.scheme) {
+            "file" -> uri.path
+            "content" -> {
+                val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                    ?: return null
+                when {
+                    docId.startsWith("raw:") -> docId.substring(4)
+                    docId.startsWith("msd:") -> null
+                    !docId.contains(':') -> null
+                    else -> {
+                        val volume = docId.substringBefore(':')
+                        val tail = docId.substringAfter(':')
+                        if (volume == "primary") {
+                            File(Environment.getExternalStorageDirectory(), tail).absolutePath
+                        } else {
+                            "/storage/$volume/$tail"
+                        }
+                    }
+                }
+            }
+            else -> null
+        } ?: return null
+
+        val file = File(candidate)
+        return readablePath(file)
     }
 
     private fun cacheFileFor(id: String, uriString: String): File {
@@ -541,7 +617,16 @@ class MyCinemaMediaPlugin : Plugin() {
     // ---------------------------------------------------------------- helpers
 
     private fun background(block: () -> Unit) {
-        Thread(block, "mycinema-media").start()
+        try {
+            worker.execute(block)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // The plugin is being torn down; there is nobody left to answer.
+        }
+    }
+
+    override fun handleOnDestroy() {
+        worker.shutdownNow()
+        super.handleOnDestroy()
     }
 
     private fun titleOf(filename: String): String {

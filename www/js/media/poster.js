@@ -16,6 +16,37 @@ const TIMEOUT = 12000;
 const memory = new Map(); // id -> dataUrl
 const inflight = new Map(); // id -> Promise<string|null>
 
+// Decoding a thumbnail (native) or a video frame (web) is expensive. The
+// IntersectionObserver can intersect a whole screen of cards at once, so cap
+// the work in flight — otherwise the first seconds after launch are spent
+// fighting a dozen decoders on the main/render threads.
+const MAX_JOBS = 3;
+let activeJobs = 0;
+const jobQueue = [];
+
+function acquireJob() {
+  if (activeJobs < MAX_JOBS) {
+    activeJobs += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => jobQueue.push(resolve));
+}
+
+function releaseJob() {
+  const next = jobQueue.shift();
+  if (next) next();
+  else activeJobs -= 1;
+}
+
+async function limited(task) {
+  await acquireJob();
+  try {
+    return await task();
+  } finally {
+    releaseJob();
+  }
+}
+
 /**
  * Get (or generate) a poster for a media item.
  *
@@ -38,12 +69,12 @@ export async function getPoster(id, source) {
     let generated = null;
     if (spec.thumb) {
       try {
-        generated = await spec.thumb();
+        generated = await limited(() => spec.thumb());
       } catch {
         generated = null;
       }
     }
-    if (!generated && spec.url) generated = await generate(spec.url);
+    if (!generated && spec.url) generated = await limited(() => generate(spec.url));
     if (generated) {
       keep(id, generated);
       void idbSet(id, generated);

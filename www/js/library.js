@@ -321,16 +321,18 @@ export function createLibraryView({ onPlay }) {
     const list = visibleItems();
     const query = normalisedQuery();
 
-    clear(dom.shelves);
+    // Build the whole library off-DOM, then swap it in with one paint. Appending
+    // shelf by shelf forces a layout for every shelf on large libraries.
+    const fragment = document.createDocumentFragment();
 
     const resume = query ? null : continueShelf(items);
-    if (resume) dom.shelves.append(resume);
+    if (resume) fragment.append(resume);
 
     const groups = groupByFolder(list);
     for (const [folder, shelfItems] of groups) {
       const label = folderLabel(folder);
       const cards = shelfItems.map((item) => createCard(item, { queue: shelfItems }));
-      dom.shelves.append(
+      fragment.append(
         createShelf({
           title: label.name,
           subtitle: label.path,
@@ -339,6 +341,8 @@ export function createLibraryView({ onPlay }) {
         })
       );
     }
+
+    dom.shelves.replaceChildren(fragment);
 
     const hasResults = list.length > 0;
     dom.empty.hidden = hasResults;
@@ -397,6 +401,7 @@ export function createLibraryView({ onPlay }) {
 
   function closeSearch() {
     dom.searchbar.hidden = true;
+    clearTimeout(searchTimer);
     if (searchTerm) {
       searchTerm = '';
       dom.searchInput.value = '';
@@ -408,10 +413,18 @@ export function createLibraryView({ onPlay }) {
   // ---------- scroll ----------
 
   let scrollSaveTimer = 0;
+  let scrollFrame = 0;
   function trackScroll() {
-    dom.topbar.classList.toggle('is-scrolled', dom.scroll.scrollTop > 6);
+    // Class work is coalesced to one update per frame; scroll events fire much
+    // faster than that during a fling.
+    if (!scrollFrame) {
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        dom.topbar.classList.toggle('is-scrolled', dom.scroll.scrollTop > 6);
+      });
+    }
     clearTimeout(scrollSaveTimer);
-    scrollSaveTimer = setTimeout(() => setScroll(dom.scroll.scrollTop), 220);
+    scrollSaveTimer = setTimeout(() => setScroll(dom.scroll.scrollTop), 240);
   }
 
   function restoreScroll() {
@@ -725,9 +738,13 @@ export function createLibraryView({ onPlay }) {
   on(dom.scroll, 'scroll', trackScroll, { passive: true });
   on(dom.searchButton, 'click', openSearch);
   on(dom.searchClose, 'click', closeSearch);
+  let searchTimer = 0;
   on(dom.searchInput, 'input', () => {
     searchTerm = dom.searchInput.value;
-    render();
+    // Rebuilding hundreds of cards for every keystroke is the main typing lag;
+    // wait for a short pause instead.
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(render, 110);
   });
   on(dom.searchInput, 'keydown', (event) => {
     if (event.key === 'Escape') closeSearch();

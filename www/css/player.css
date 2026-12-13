@@ -20,7 +20,6 @@
   object-fit: contain;
   background: #000;
   opacity: 1;
-  transition: opacity 0.5s var(--ease);
 }
 
 /* Tap/double-tap surface. Sits above the video, below every control. */
@@ -83,8 +82,7 @@
 .player-top .icon-button {
   background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.07));
   border-color: rgba(255, 255, 255, 0.24);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background-color: rgba(16, 18, 21, 0.55);
 }
 
 .title-block {
@@ -135,9 +133,8 @@
   border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 50%;
   background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.09));
+  background-color: rgba(18, 20, 24, 0.42);
   box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.3), 0 8px 26px rgba(0, 0, 0, 0.36);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
   transition: transform 0.18s var(--ease), background 0.18s;
 }
 
@@ -237,11 +234,9 @@
   padding: 11px 20px 11px 15px;
   transform: translate(-50%, -50%) scale(0.95);
   border-radius: 999px;
-  background: rgba(9, 10, 12, 0.72);
+  background: rgba(9, 10, 12, 0.9);
   border: 1px solid var(--hair-strong);
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(20px) saturate(1.5);
-  -webkit-backdrop-filter: blur(20px) saturate(1.5);
   color: var(--ink);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
@@ -299,10 +294,6 @@
 .player.is-holding .tap-flash {
   opacity: 0;
   transition: opacity 0.16s linear;
-}
-
-.player.is-holding video {
-  filter: brightness(0.94);
 }
 
 /* ---------- bottom controls ---------- */
@@ -511,10 +502,8 @@
   padding: 0 16px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 20px;
-  background: rgba(26, 27, 31, 0.86);
+  background: rgba(26, 27, 31, 0.94);
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
   color: #fff;
   font-size: 12.5px;
   font-weight: 600;
@@ -537,10 +526,8 @@
   transform: translate(-50%, -6px);
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 14px;
-  background: rgba(18, 19, 22, 0.84);
+  background: rgba(18, 19, 22, 0.94);
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
   color: #fff;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
@@ -565,9 +552,7 @@
   transform: translate(-50%, 0);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 16px;
-  background: rgba(0, 0, 0, 0.82);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: rgba(0, 0, 0, 0.92);
   color: #fff;
   font-size: 13px;
   line-height: 1.45;

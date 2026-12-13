@@ -201,7 +201,6 @@ export function createPlayerView({ onRequestClose }) {
     dom.video.src = url;
     dom.video.playbackRate = Number(settings.speed) || 1;
     updateSpeedBadge();
-    dom.video.load();
     updateNavButtons();
     resetTimeline();
 
@@ -284,7 +283,7 @@ export function createPlayerView({ onRequestClose }) {
     dom.video.currentTime = next;
     if (feedback) setStatus(seconds > 0 ? `+${seconds}s` : `${seconds}s`);
     showControls();
-    void updateTimeline();
+    updateTimeline();
   }
 
   function goTo(index) {
@@ -312,7 +311,7 @@ export function createPlayerView({ onRequestClose }) {
 
   // ---------- timeline ----------
 
-  async function updateTimeline() {
+  function updateTimeline() {
     const duration = Number(dom.video.duration) || 0;
     const current = Number(dom.video.currentTime) || 0;
 
@@ -368,7 +367,7 @@ export function createPlayerView({ onRequestClose }) {
     dom.seek.classList.remove('is-scrubbing');
     if (Number.isFinite(pendingSeek) && pendingSeek > 0) dom.video.currentTime = pendingSeek;
     pendingSeek = 0;
-    void updateTimeline();
+    updateTimeline();
     if (wasPlayingBeforeScrub) void play();
     scheduleHide();
   }
@@ -381,15 +380,17 @@ export function createPlayerView({ onRequestClose }) {
   //
   //   tap                → show/hide the controls (or play/pause, per settings)
   //   double tap         → ±10 s, on the half that was tapped
-  //   press & hold       → scrub that direction at 2× for as long as the finger
-  //                        stays down; playback pauses while holding and
-  //                        resumes where it left off on release
+  //   press & hold right → keep playing, but at 2× until the finger lifts
+  //                        (YouTube-style fast-forward: no pause, no seek jump)
+  //   press & hold left  → rewind the picture at 2× while the finger stays down,
+  //                        then continue from the new position on release
 
-  const HOLD_DELAY = 340; // ms a press must last before it becomes a hold
-  const HOLD_RATE = 2; // seconds of video per second of holding
+  const HOLD_DELAY = 300; // ms a press must last before it becomes a hold
+  const HOLD_RATE = 2; // playback multiplier while holding
   const HOLD_SLOP = 16; // px of movement tolerated before the hold starts
   const HOLD_ABORT = 64; // vertical px that cancels an active hold
-  const HOLD_STEP = 0.12; // smallest seek applied to the element, in seconds
+  const HOLD_STEP = 0.2; // smallest rewind seek applied, in seconds
+  const HOLD_PAINT = 100; // ms between timeline refreshes while holding
 
   let hold = null;
   let suppressTapUntil = 0;
@@ -403,46 +404,75 @@ export function createPlayerView({ onRequestClose }) {
   function beginHold() {
     if (!hold) return;
     const duration = Number(dom.video.duration) || 0;
+    const current = Number(dom.video.currentTime) || 0;
     if (!duration) {
       hold = null;
       return;
     }
 
     hold.active = true;
-    hold.base = Number(dom.video.currentTime) || 0;
-    hold.applied = hold.base;
+    hold.base = current;
+    hold.applied = current;
     hold.startedAt = performance.now();
+    hold.lastPaint = 0;
     hold.wasPlaying = !dom.video.paused;
+    // The only branch that advances by playing is "hold right while playing".
+    hold.playing = hold.direction > 0 && hold.wasPlaying;
 
-    if (hold.wasPlaying) dom.video.pause();
     clearTimeout(hideTimer);
     dom.element.classList.remove('controls-hidden');
     dom.element.classList.add('is-holding');
     dom.fastSeek.hidden = false;
     dom.fastSeek.dataset.dir = hold.direction < 0 ? 'back' : 'forward';
     dom.fastSeekIcon.innerHTML = icon(hold.direction < 0 ? 'skipBack' : 'skipForward');
-    paintHoldTime(hold.base);
+    paintHoldTime(current);
     haptic('medium');
+
+    if (hold.playing) {
+      // Fast-forward in place: the media element keeps decoding and playing,
+      // we only raise its rate. Release restores the user's chosen speed.
+      dom.video.playbackRate = HOLD_RATE;
+    } else if (hold.wasPlaying) {
+      // The element cannot play backwards, so the rewind preview pauses and
+      // moves the playhead. Release resumes from the frame under the pill.
+      dom.video.pause();
+    }
+    // Holding right on a paused video advances the picture frame by frame
+    // without starting playback; tickHold handles that case.
+
     hold.raf = requestAnimationFrame(tickHold);
   }
 
   function tickHold(now) {
     if (!hold?.active) return;
-    const duration = Number(dom.video.duration) || 0;
-    const elapsed = (now - hold.startedAt) / 1000;
-    const target = clamp(
-      hold.base + hold.direction * HOLD_RATE * elapsed,
-      0,
-      Math.max(0, duration - 0.1)
-    );
 
-    // Seeking is expensive on a phone: only touch the element when the
-    // playhead actually moved enough to matter.
-    if (Math.abs(target - hold.applied) >= HOLD_STEP) {
-      hold.applied = target;
-      dom.video.currentTime = target;
+    if (hold.playing) {
+      // Playback advances on its own. Refresh the readout at a human rate
+      // instead of touching the DOM on every display frame.
+      if (now - hold.lastPaint >= HOLD_PAINT) {
+        hold.lastPaint = now;
+        paintHoldTime(Number(dom.video.currentTime) || 0);
+      }
+    } else {
+      const duration = Number(dom.video.duration) || 0;
+      const elapsed = (now - hold.startedAt) / 1000;
+      const target = clamp(
+        hold.base + hold.direction * HOLD_RATE * elapsed,
+        0,
+        Math.max(0, duration - 0.1)
+      );
+
+      // Seeking is expensive on a phone: only touch the element when the
+      // playhead actually moved enough to matter.
+      if (Math.abs(target - hold.applied) >= HOLD_STEP) {
+        hold.applied = target;
+        dom.video.currentTime = target;
+      }
+      if (now - hold.lastPaint >= HOLD_PAINT) {
+        hold.lastPaint = now;
+        paintHoldTime(target);
+      }
     }
-    paintHoldTime(target);
     hold.raf = requestAnimationFrame(tickHold);
   }
 
@@ -458,21 +488,30 @@ export function createPlayerView({ onRequestClose }) {
 
   function endHold({ resume = true } = {}) {
     if (!hold?.active) return;
-    const wasPlaying = hold.wasPlaying;
+    const { direction, wasPlaying } = hold;
     hold.active = false;
     cancelAnimationFrame(hold.raf);
     hold = null;
     dom.element.classList.remove('is-holding');
     dom.fastSeek.hidden = true;
-    void updateTimeline();
-    if (resume && wasPlaying) void play();
+
+    if (direction > 0) {
+      // Only the playing branch raised the rate; a paused forward scrub did
+      // not, so this restore is a no-op there.
+      dom.video.playbackRate = Number(settings.speed) || 1;
+      updateSpeedBadge();
+    } else if (resume && wasPlaying) {
+      // The rewind branch paused the element to move the playhead; put it back.
+      void play();
+    }
+    updateTimeline();
     showControls();
   }
 
   function abandonHold() {
     if (!hold) return;
     clearTimeout(hold.timer);
-    if (hold.active) endHold({ resume: false });
+    if (hold.active) endHold();
     else hold = null;
   }
 
@@ -492,7 +531,9 @@ export function createPlayerView({ onRequestClose }) {
       base: 0,
       applied: 0,
       startedAt: 0,
-      wasPlaying: false
+      lastPaint: 0,
+      wasPlaying: false,
+      playing: false
     };
     try {
       dom.stage.setPointerCapture(event.pointerId);
@@ -512,7 +553,7 @@ export function createPlayerView({ onRequestClose }) {
       if (dx > HOLD_SLOP || dy > HOLD_SLOP) abandonHold();
       return;
     }
-    if (dy > HOLD_ABORT) endHold({ resume: false });
+    if (dy > HOLD_ABORT) endHold();
   });
 
   on(dom.stage, 'pointerup', (event) => {
@@ -728,7 +769,7 @@ export function createPlayerView({ onRequestClose }) {
       dom.resumePill.textContent = 'Start over';
       setStatus(`Resumed from ${timeText(target)}`, 2600);
     }
-    void updateTimeline();
+    updateTimeline();
   });
 
   on(dom.video, 'play', () => {
@@ -749,7 +790,7 @@ export function createPlayerView({ onRequestClose }) {
   });
 
   on(dom.video, 'timeupdate', () => {
-    void updateTimeline();
+    updateTimeline();
     persistPosition();
   });
 
@@ -762,6 +803,7 @@ export function createPlayerView({ onRequestClose }) {
   });
 
   on(dom.video, 'ended', () => {
+    if (hold?.active) endHold({ resume: false });
     persistPosition(true);
     if (item && settings.resumePlayback) clearResume(item.id);
     if (queue.index < queue.items.length - 1) {
@@ -783,10 +825,8 @@ export function createPlayerView({ onRequestClose }) {
     showControls(true);
   });
 
-  on(dom.video, 'waiting', () => {
-    dom.element.classList.add('is-loading');
-  });
-
+  // Do not hide the video on every buffer stall — that reads as a flicker on
+  // Android. `is-loading` is only for the initial open, cleared on metadata.
   on(dom.video, 'canplay', () => {
     dom.element.classList.remove('is-loading');
   });
