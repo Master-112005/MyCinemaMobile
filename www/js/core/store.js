@@ -1,5 +1,5 @@
-// Local persistence. Everything lives on the device — there is no network
-// layer anywhere in this app.
+// Local persistence. Everything lives on the device. The only network call in
+// the app is the update check (core/updates.js), and it can be switched off.
 //
 // Key naming mirrors the desktop build where it makes sense so a future
 // sync/export feature can map fields one-to-one.
@@ -43,6 +43,7 @@ export const store = {
 const DEFAULT_SETTINGS = {
   tapToToggle: false,
   resumePlayback: true,
+  checkUpdates: true,
   speed: 1,
   fitMode: 'contain',
   subtitleSettings: { position: 'bottom', size: '1' }

@@ -24,11 +24,7 @@
   <div class="app" id="libraryView">
     <header class="topbar" id="topbar">
       <div class="brand">
-        <span class="brand-mark" data-icon="clapper"></span>
-        <span class="brand-copy">
-          <span class="kicker">MY CINEMA</span>
-          <strong>MyCinema</strong>
-        </span>
+        <strong>MyCinema</strong>
       </div>
       <div class="topbar-actions">
         <button class="icon-button" id="searchButton" type="button" aria-label="Search videos">
@@ -39,6 +35,19 @@
         </button>
       </div>
     </header>
+
+    <div class="update-bar" id="updateBar" hidden>
+      <span class="update-bar-icon" data-icon="download"></span>
+      <span class="update-bar-copy">
+        <strong id="updateBarTitle">Update available</strong>
+        <small id="updateBarNote">A newer MyCinema is ready</small>
+      </span>
+      <button class="update-bar-action" id="updateBarAction" type="button">Update</button>
+      <button class="icon-button update-bar-dismiss" id="updateBarDismiss" type="button" aria-label="Dismiss update">
+        <span data-icon="close"></span>
+      </button>
+    </div>
+
 
     <div class="searchbar" id="searchbar" hidden>
       <label class="search-field">
@@ -114,11 +123,66 @@
         </label>
       </div>
 
+      <div class="setting-row">
+        <span class="setting-icon" data-icon="download"></span>
+        <span class="setting-copy">
+          <strong>App updates</strong>
+          <small id="updateStatus">Version 1.0.0</small>
+        </span>
+        <button class="ghost-action" id="checkUpdates" type="button">Check</button>
+      </div>
+
+      <div class="setting-row">
+        <span class="setting-icon" data-icon="refresh"></span>
+        <span class="setting-copy">
+          <strong>Check for updates automatically</strong>
+          <small>Asks GitHub on launch; no personal data is sent</small>
+        </span>
+        <label class="switch">
+          <input id="autoUpdateToggle" type="checkbox" role="switch" aria-label="Check for updates automatically">
+          <span></span>
+        </label>
+      </div>
+
       <div class="about-card">
         <div class="about-name">MyCinema Mobile</div>
         <div class="about-version" id="versionLabel">Version 1.0.0</div>
         <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
       </div>
+    </div>
+  </section>
+
+  <!-- ============================ UPDATE SHEET ============================ -->
+  <section class="sheet" id="updateSheet" role="dialog" aria-modal="true" aria-label="Update MyCinema" hidden>
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h2>Update available</h2>
+      <button class="icon-button" id="updateSheetClose" type="button" aria-label="Close update">
+        <span data-icon="close"></span>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <div class="update-head">
+        <span class="update-mark" data-icon="download"></span>
+        <span class="update-head-copy">
+          <strong id="updateVersion">MyCinema</strong>
+          <small id="updateMeta"></small>
+        </span>
+      </div>
+
+      <div class="update-notes" id="updateNotes"></div>
+
+      <div class="update-progress" id="updateProgress" hidden>
+        <span class="update-progress-fill" id="updateProgressFill"></span>
+      </div>
+      <p class="update-progress-label" id="updateProgressLabel" hidden>Downloading…</p>
+    </div>
+    <div class="sheet-footer">
+      <button class="ghost-action" id="updateLater" type="button">Later</button>
+      <button class="primary-action" id="updateInstall" type="button">
+        <span data-icon="download"></span>
+        <span id="updateInstallLabel">Install update</span>
+      </button>
     </div>
   </section>
 

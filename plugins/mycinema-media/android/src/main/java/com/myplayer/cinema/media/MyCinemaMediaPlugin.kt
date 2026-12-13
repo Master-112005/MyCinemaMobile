@@ -8,11 +8,14 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.Size
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -26,6 +29,8 @@ import com.getcapacitor.annotation.PermissionCallback
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * MyCinema's bridge to the device's video library.
@@ -71,6 +76,14 @@ class MyCinemaMediaPlugin : Plugin() {
 
     private val streamCache: File by lazy {
         File(context.cacheDir, "mycinema-streams").apply { mkdirs() }
+    }
+
+    private val updateCache: File by lazy {
+        File(context.cacheDir, "mycinema-updates").apply {
+            mkdirs()
+            // A leftover APK from an earlier attempt only wastes space.
+            listFiles()?.forEach { it.delete() }
+        }
     }
 
     // ---------------------------------------------------------------- permissions
@@ -422,6 +435,107 @@ class MyCinemaMediaPlugin : Plugin() {
                 call.reject("thumbnail failed", error)
             }
         }
+    }
+
+    // ---------------------------------------------------------------- updates
+
+    /**
+     * Download an APK and hand it to the system installer.
+     *
+     * Progress arrives as `updateProgress` events (`{ percent }`); the call
+     * resolves once the installer is in front of the app. Failures are rejected
+     * so the web layer can fall back to a browser download.
+     */
+    @PluginMethod
+    fun installUpdate(call: PluginCall) {
+        val urlString = call.getString("url")
+        if (urlString.isNullOrBlank()) {
+            call.reject("url is required")
+            return
+        }
+        val fileName = apkNameFor(call.getString("name") ?: "", urlString)
+
+        background {
+            val target = File(updateCache, fileName)
+            try {
+                downloadFile(urlString, target) { percent -> emitUpdateProgress(percent) }
+                emitUpdateProgress(100)
+                openInstaller(target)
+                call.resolve(JSObject().put("started", true))
+            } catch (error: Exception) {
+                target.delete()
+                call.reject("could not install the update", error)
+            }
+        }
+    }
+
+    private fun emitUpdateProgress(percent: Int) {
+        val data = JSObject().put("percent", percent)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            notifyListeners("updateProgress", data)
+        } else {
+            Handler(Looper.getMainLooper()).post { notifyListeners("updateProgress", data) }
+        }
+    }
+
+    private fun openInstaller(apk: File) {
+        val authority = context.packageName + ".fileprovider"
+        val uri = FileProvider.getUriForFile(context, authority, apk)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    private fun downloadFile(urlString: String, target: File, onProgress: (Int) -> Unit) {
+        target.parentFile?.mkdirs()
+        val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "MyCinema-Mobile")
+        }
+        try {
+            connection.connect()
+            if (connection.responseCode !in 200..299) {
+                throw IllegalStateException("download failed with HTTP ${connection.responseCode}")
+            }
+            val total = connection.contentLength.toLong()
+            var read = 0L
+            var lastPercent = -1
+            connection.inputStream.use { input ->
+                FileOutputStream(target).use { output ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        read += count
+                        if (total > 0) {
+                            val percent = ((read * 100) / total).toInt().coerceIn(0, 100)
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                onProgress(percent)
+                            }
+                        }
+                    }
+                }
+            }
+            if (read <= 0L) throw IllegalStateException("downloaded an empty file")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun apkNameFor(requested: String, urlString: String): String {
+        val candidate = requested
+            .ifBlank { urlString.substringAfterLast('/') }
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return if (candidate.lowercase().endsWith(".apk")) candidate else "mycinema-update.apk"
     }
 
     // ---------------------------------------------------------------- helpers

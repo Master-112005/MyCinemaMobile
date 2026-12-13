@@ -2,9 +2,18 @@
 
 import { $, clear, el, on, svg } from './core/dom.js';
 import { icon } from './core/icons.js';
-import { timeText } from './core/format.js';
+import { clamp, timeText } from './core/format.js';
 import { getResume, getResumeMap, getSettings, patchSettings, getScroll, setScroll } from './core/store.js';
 import { APP_VERSION } from './core/config.js';
+import {
+  cachedRelease,
+  checkForUpdates,
+  currentVersion,
+  dismissRelease,
+  installRelease,
+  isDismissed,
+  isNewer
+} from './core/updates.js';
 import { haptic } from './core/platform.js';
 import { status } from './core/toast.js';
 import { getPoster } from './media/poster.js';
@@ -34,7 +43,26 @@ export function createLibraryView({ onPlay }) {
     folderList: $('#folderList'),
     videoInput: $('#videoInput'),
     version: $('#versionLabel'),
-    sheetBody: $('#sheetBody')
+    sheetBody: $('#sheetBody'),
+    updateBar: $('#updateBar'),
+    updateBarTitle: $('#updateBarTitle'),
+    updateBarNote: $('#updateBarNote'),
+    updateBarAction: $('#updateBarAction'),
+    updateBarDismiss: $('#updateBarDismiss'),
+    updateStatus: $('#updateStatus'),
+    checkUpdates: $('#checkUpdates'),
+    autoUpdateToggle: $('#autoUpdateToggle'),
+    updateSheet: $('#updateSheet'),
+    updateSheetClose: $('#updateSheetClose'),
+    updateVersion: $('#updateVersion'),
+    updateMeta: $('#updateMeta'),
+    updateNotes: $('#updateNotes'),
+    updateProgress: $('#updateProgress'),
+    updateProgressFill: $('#updateProgressFill'),
+    updateProgressLabel: $('#updateProgressLabel'),
+    updateInstall: $('#updateInstall'),
+    updateInstallLabel: $('#updateInstallLabel'),
+    updateLater: $('#updateLater')
   };
 
   let items = [];
@@ -43,6 +71,12 @@ export function createLibraryView({ onPlay }) {
   let observer = null;
   let sheetOpen = false;
   let restoringScroll = 0;
+  let updateRelease = null;
+  let updateError = null;
+  let updateChecked = false;
+  let checkingUpdate = false;
+  let installingUpdate = false;
+  let updateSheetOpen = false;
 
   // ---------- poster observer ----------
 
@@ -394,9 +428,192 @@ export function createLibraryView({ onPlay }) {
   function syncSettingsControls() {
     dom.tapToggle.checked = Boolean(settings.tapToToggle);
     dom.resumeToggle.checked = Boolean(settings.resumePlayback);
+    dom.autoUpdateToggle.checked = settings.checkUpdates !== false;
     const native = isNativeSource();
     dom.addVideosLabel.textContent = native ? 'Add folder' : 'Choose videos';
     dom.version.textContent = `Version ${APP_VERSION}`;
+    renderUpdateStatus();
+  }
+
+  // ---------- updates ----------
+
+  function notesText(notes) {
+    return String(notes || '')
+      .replace(/\r\n/g, '\n')
+      .replace(/^#{1,6}\s*/gm, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/^\s*[-*]\s+/gm, '• ')
+      .trim();
+  }
+
+  function setUpdateProgress(percent, visible) {
+    dom.updateProgress.hidden = !visible;
+    dom.updateProgressLabel.hidden = !visible;
+    if (!visible) {
+      dom.updateProgressFill.style.width = '0%';
+      return;
+    }
+    const value = clamp(Number(percent) || 0, 0, 100);
+    dom.updateProgressFill.style.width = `${value}%`;
+    dom.updateProgressLabel.textContent =
+      value >= 100 ? 'Opening the installer…' : `Downloading… ${Math.round(value)}%`;
+  }
+
+  function renderUpdateStatus() {
+    if (!dom.updateStatus) return;
+    const base = `Version ${currentVersion()}`;
+    dom.checkUpdates.textContent = 'Check';
+
+    if (checkingUpdate) {
+      dom.updateStatus.textContent = 'Checking for updates…';
+      return;
+    }
+    if (updateRelease && isNewer(updateRelease.version)) {
+      dom.updateStatus.textContent = `${base} · ${updateRelease.version} available`;
+      dom.checkUpdates.textContent = 'Update';
+      return;
+    }
+    if (updateError) {
+      dom.updateStatus.textContent = `${base} · ${updateError}`;
+      return;
+    }
+    dom.updateStatus.textContent = updateChecked ? `${base} · up to date` : base;
+  }
+
+  function renderUpdateBar() {
+    const show =
+      Boolean(updateRelease) && isNewer(updateRelease.version) && !isDismissed(updateRelease.version);
+    dom.updateBar.hidden = !show;
+    if (!show) return;
+    dom.updateBarTitle.textContent = 'Update available';
+    dom.updateBarNote.textContent = updateRelease.apkUrl
+      ? `MyCinema ${updateRelease.version} · tap to install`
+      : `MyCinema ${updateRelease.version} · open the release page`;
+  }
+
+  function renderUpdateSheet() {
+    if (!updateRelease) return;
+    dom.updateVersion.textContent = `MyCinema ${updateRelease.version}`;
+    const bits = [];
+    if (updateRelease.publishedAt) {
+      const date = new Date(updateRelease.publishedAt);
+      if (!Number.isNaN(date.getTime())) {
+        bits.push(
+          date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+        );
+      }
+    }
+    bits.push(`you have ${currentVersion()}`);
+    dom.updateMeta.textContent = bits.join(' · ');
+    dom.updateNotes.textContent = notesText(updateRelease.notes);
+    dom.updateInstallLabel.textContent = 'Install update';
+    dom.updateInstall.disabled = false;
+    setUpdateProgress(0, false);
+  }
+
+  async function checkUpdates({ auto = false } = {}) {
+    if (checkingUpdate) return;
+    if (auto && settings.checkUpdates === false) return;
+
+    checkingUpdate = true;
+    renderUpdateStatus();
+    try {
+      const result = await checkForUpdates({ force: !auto });
+      updateChecked = true;
+      updateRelease = result.release;
+      updateError = result.ok ? null : result.error;
+    } catch {
+      updateChecked = true;
+      updateError = 'could not check';
+    } finally {
+      checkingUpdate = false;
+    }
+
+    renderUpdateBar();
+    renderUpdateStatus();
+
+    if (auto) return;
+    if (updateRelease && isNewer(updateRelease.version)) {
+      openUpdateSheet();
+      return;
+    }
+    status(updateError || 'MyCinema is up to date.', updateError ? 3200 : 2000);
+  }
+
+  function openUpdateSheet() {
+    if (!updateRelease || updateSheetOpen) return;
+    if (sheetOpen) {
+      // The two sheets share one backdrop, so hand it over instead of stacking.
+      sheetOpen = false;
+      dom.sheet.classList.remove('is-open');
+      dom.sheet.hidden = true;
+    }
+    updateSheetOpen = true;
+    haptic('light');
+    renderUpdateSheet();
+    dom.updateSheet.hidden = false;
+    dom.backdrop.hidden = false;
+    requestAnimationFrame(() => {
+      dom.updateSheet.classList.add('is-open');
+      dom.backdrop.classList.add('is-open');
+    });
+  }
+
+  function closeUpdateSheet() {
+    if (!updateSheetOpen) return;
+    updateSheetOpen = false;
+    dom.updateSheet.classList.remove('is-open');
+    dom.backdrop.classList.remove('is-open');
+    setUpdateProgress(0, false);
+    const finish = () => {
+      if (updateSheetOpen) return;
+      dom.updateSheet.hidden = true;
+      dom.backdrop.hidden = true;
+    };
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
+    else setTimeout(finish, 300);
+  }
+
+  function dismissUpdate() {
+    if (!updateRelease) return;
+    dismissRelease(updateRelease.version);
+    dom.updateBar.hidden = true;
+    haptic('light');
+  }
+
+  async function installUpdate() {
+    if (installingUpdate || !updateRelease) return;
+    installingUpdate = true;
+    dom.updateInstall.disabled = true;
+    setUpdateProgress(0, true);
+
+    try {
+      const result = await installRelease(updateRelease, {
+        onProgress: (percent) => setUpdateProgress(percent, true)
+      });
+
+      if (result.mode === 'native' && result.started) {
+        setUpdateProgress(100, true);
+        status('Downloaded. Confirm the install prompt.', 4200);
+        return;
+      }
+
+      if (result.started) {
+        closeUpdateSheet();
+        status('Download started in your browser.', 3400);
+        return;
+      }
+
+      status(result.error || 'Could not start the download.', 3800);
+    } finally {
+      installingUpdate = false;
+      dom.updateInstall.disabled = false;
+    }
+  }
+
+  function anySheetOpen() {
+    return sheetOpen || updateSheetOpen;
   }
 
   function renderFolders() {
@@ -446,6 +663,10 @@ export function createLibraryView({ onPlay }) {
   }
 
   function closeSheet() {
+    if (updateSheetOpen) {
+      closeUpdateSheet();
+      return;
+    }
     if (!sheetOpen) return;
     sheetOpen = false;
     dom.sheet.classList.remove('is-open');
@@ -526,8 +747,26 @@ export function createLibraryView({ onPlay }) {
     status(settings.resumePlayback ? 'Playback position remembered.' : 'Resume turned off.', 2000);
   });
 
+  on(dom.updateBarAction, 'click', openUpdateSheet);
+  on(dom.updateBarDismiss, 'click', dismissUpdate);
+  on(dom.updateSheetClose, 'click', closeUpdateSheet);
+  on(dom.updateLater, 'click', closeUpdateSheet);
+  on(dom.updateInstall, 'click', () => void installUpdate());
+  on(dom.checkUpdates, 'click', () => {
+    if (updateRelease && isNewer(updateRelease.version)) {
+      openUpdateSheet();
+      return;
+    }
+    void checkUpdates();
+  });
+  on(dom.autoUpdateToggle, 'change', () => {
+    settings = patchSettings({ checkUpdates: dom.autoUpdateToggle.checked });
+    status(settings.checkUpdates ? 'Update checks on.' : 'Update checks off.', 2000);
+    if (settings.checkUpdates) void checkUpdates({ auto: true });
+  });
+
   on(document, 'keydown', (event) => {
-    if (event.key === 'Escape' && sheetOpen) closeSheet();
+    if (event.key === 'Escape' && anySheetOpen()) closeSheet();
   });
 
   // ---------- public ----------
@@ -537,6 +776,19 @@ export function createLibraryView({ onPlay }) {
       syncSettingsControls();
       renderFolders();
       await load({ initial: true });
+
+      // Show the last known result immediately (usually cached from the
+      // previous launch), then confirm with the network a moment later.
+      const cached = cachedRelease();
+      if (cached && isNewer(cached.version)) {
+        updateRelease = cached;
+        updateChecked = true;
+        renderUpdateBar();
+        renderUpdateStatus();
+      }
+      if (getSettings().checkUpdates !== false) {
+        setTimeout(() => void checkUpdates({ auto: true }), 1400);
+      }
     },
     async reload(options) {
       await load(options);
@@ -551,9 +803,11 @@ export function createLibraryView({ onPlay }) {
       render();
     },
     isSheetOpen() {
-      return sheetOpen;
+      return anySheetOpen();
     },
     closeSheet,
+    checkUpdates,
+    openUpdateSheet,
     get items() {
       return items;
     },

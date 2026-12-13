@@ -8,4 +8,12 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- In-app updates: the downloaded APK is handed to the system installer.
+         Android still asks the user to allow installs from MyCinema once. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- The APK is shared with the installer through the FileProvider that the
+         app manifest already declares (${applicationId}.fileprovider, which
+         exposes the cache directory). -->
+
 </manifest>

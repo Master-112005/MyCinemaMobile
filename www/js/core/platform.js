@@ -85,7 +85,8 @@ export async function unlockOrientation() {
   }
 }
 
-export async function applyStatusBar() {  const statusBar = plugin('StatusBar');
+export async function applyStatusBar() {
+  const statusBar = plugin('StatusBar');
   if (!statusBar) return;
   try {
     await statusBar.setStyle({ style: 'DARK' });
@@ -117,7 +118,6 @@ export function convertFileSrc(path) {
     .join('/');
   return `${location.origin}/_capacitor_file_${encoded.startsWith('/') ? '' : '/'}${encoded}`;
 }
-
 /** Wire the Android hardware back button if the shell provides one. */
 export function onBackButton(handler) {
   const app = plugin('App');

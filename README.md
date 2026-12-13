@@ -1,9 +1,10 @@
 # MyCinema Mobile
 
 The MyCinema feature from the desktop MyPlayer app, rebuilt as a standalone
-phone app: a local video library, a touch-first player, and nothing else. No
-accounts, no network calls, no telemetry — the videos are read on the device and
-played on the device.
+phone app: a local video library, a touch-first player, and a built-in update
+check. No accounts, no telemetry — the videos are read on the device and played
+on the device. The only network request is the version check against the
+project's public GitHub releases, and it can be switched off.
 
 This is a **separate app** from MyPlayer. The desktop build still owns MyMusic
 and MyPhotos; this repository only knows about cinema.
@@ -22,7 +23,7 @@ www/                     the whole app — plain ES modules, no bundler
     app.js               bootstrap, history/back handling
     library.js           shelves, search, settings sheet
     player.js            playback, gestures, resume, subtitles
-    core/                format, store, dom, icons, platform, toast, config
+    core/                format, store, dom, icons, platform, toast, config, updates
     media/               provider selection, posters, subtitles, IndexedDB
 plugins/mycinema-media/  local Capacitor plugin (Android MediaStore bridge)
 android/                 generated Capacitor Android project, themed for MyCinema
@@ -57,6 +58,75 @@ npx cap open android     # or: cd android && ./gradlew assembleDebug
 ```
 
 The debug APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## Continuous builds (GitHub Actions)
+
+`.github/workflows/android.yml` mirrors the MyPlayer pipeline — verify, build,
+publish — but produces an APK instead of a desktop installer:
+
+1. **Verify** (every push and pull request): checks out the repo, runs `npm ci`,
+   confirms the files the build depends on are present, `node --check`s every
+   module in `www/` and `scripts/`, checks that `APP_VERSION` matches
+   `package.json`, and validates that `capacitor.config.json` still points at
+   `www/` and still depends on the local plugin.
+2. **Build** (after verify): installs JDK 21 and the Android SDK, runs
+   `npx cap sync android`, stamps `versionCode`/`versionName` from
+   `package.json`, builds with Gradle, and uploads `MyCinema-<version>.apk`,
+   `update.json` and `SHA256SUMS.txt` as a workflow artifact. If the signing
+   secrets below are present it builds a signed release APK, otherwise a debug
+   APK.
+3. **Publish**: on `master`, if no release exists for `v<version>` yet, it creates
+   one with the APK, `update.json` and checksums attached. Bumping the version
+   in `package.json` is therefore all it takes to ship a new build.
+
+You can also trigger it by hand from the **Actions** tab
+(*Verify and release APK* → *Run workflow*).
+
+### Release signing (required for in-app updates)
+
+Android only installs an update over an app with the **same signing key**. CI
+builds a debug APK by default, and debug keys differ per runner, so automatic
+updates need a stable release key. Add these repository secrets
+(*Settings → Secrets and variables → Actions*):
+
+| Secret | Contents |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | your `.jks` file, base64-encoded |
+| `ANDROID_KEYSTORE_PASSWORD` | the keystore password |
+| `ANDROID_KEY_ALIAS` | the key alias |
+| `ANDROID_KEY_PASSWORD` | the key password |
+
+Generate the key once and keep it forever:
+
+```bash
+keytool -genkey -v -keystore mycinema-release.jks -keyalg RSA -keysize 2048 \
+        -validity 10000 -alias mycinema
+base64 -w0 mycinema-release.jks > mycinema-release.jks.base64   # macOS: base64
+```
+
+With those secrets set, every release is signed with the same key and the
+in-app **Install update** button can replace the installed app. Without them the
+app still detects and downloads updates, but Android refuses to install them
+over an existing build.
+
+## Updates
+
+The app mirrors the desktop behaviour: on launch (throttled to once every six
+hours) it reads the latest GitHub release, compares the tag with `APP_VERSION`,
+and, if it is newer, shows a bar under the header plus a sheet with the release
+notes. **Install update** streams the APK with a progress bar and hands it to
+the Android installer; in a browser it falls back to a normal download.
+
+- The check reads `https://api.github.com/repos/Master-112005/MyPlayerMobile/releases/latest`
+  (the API is used because GitHub only sends CORS headers on `api.github.com`).
+  Both the repo and the releases must stay public.
+- Results are cached in `localStorage` for six hours, so launching the app does
+  not hammer the API. **Settings → App updates** has a manual **Check** button
+  and a switch to turn the launch check off.
+- Dismissing the bar silences that one version; the next release shows again.
+- Every release also carries `update.json` (version, APK URL, notes). The app
+  does not need it — it is there for tooling and self-hosted feeds, which can be
+  pointed at with the `mycinema.updateFeed` key.
 
 ## Gestures
 
@@ -98,10 +168,12 @@ All state is on the device in `localStorage`, namespaced `mycinema.*`:
 
 | Key | Contents |
 | --- | --- |
-| `mycinema.settings` | tap-to-toggle, resume, fit mode, subtitle position/size |
+| `mycinema.settings` | tap-to-toggle, resume, update checks, fit mode, subtitle position/size |
 | `mycinema.resume` | `{ [itemId]: { position, duration, updatedAt } }`, capped at 400 |
 | `mycinema.folders` | folder descriptors added in native mode |
 | `mycinema.scroll` | last library scroll offset |
+| `mycinema.update` | last update-check result and timestamp |
+| `mycinema.updateDismissed` | the one release whose update bar was dismissed |
 
 Resume positions follow the desktop rule: a position is only kept when it is at
 least 10 seconds in and more than 10 seconds from the end.
@@ -132,6 +204,10 @@ described in `docs/BUILD_ANDROID.md` under *Media access*.
   is the safe bet; MKV/AV1 support varies by device.
 - Browser mode cannot remember imported files between sessions — only their
   resume positions.
+- In-app installs only work when releases are signed with the same key
+  (see *Release signing*). Updates are not available on iOS.
+- Android asks once for permission to install unknown apps from MyCinema; the
+  first **Install update** opens that system setting.
 
 ## Credits
 

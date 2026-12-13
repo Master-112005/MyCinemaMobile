@@ -21,6 +21,8 @@ const ICONS = {
   close: `<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="m6 6 12 12M18 6 6 18"/>`,
   rotate: `<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M4.5 9.5A8 8 0 0 1 20 12a8 8 0 0 1-8 8 8 8 0 0 1-6.9-3.96"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M4.5 4.5v5h5"/>`,
   clapper: `<path d="M4.5 9h15v10a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V9Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m4.6 8.8 14.6-3.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="m6.6 4.4 2.2 4m2.6-4.9 2.2 4m2.6-4.9 2.2 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`,
+
+  download: `<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 4.25v10.5m0 0 4.25-4.25M12 14.75 7.75 10.5M4.75 19.5h14.5"/>`,
   check: `<path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="m5 12.5 4.5 4.5L19 7"/>`,
   playCircle: `<circle cx="12" cy="12" r="9.25" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 8.6 16 12l-6 3.4V8.6Z" fill="currentColor" stroke="none"/>`,
   prevTrack: `<path d="M6.5 5.5v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18.5 5.6a.9.9 0 0 0-1.4-.75l-8.4 5.9a1.55 1.55 0 0 0 0 2.5l8.4 5.9a.9.9 0 0 0 1.4-.75V5.6Z" fill="currentColor" stroke="none"/>`,

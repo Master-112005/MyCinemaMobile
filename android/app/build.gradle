@@ -16,8 +16,29 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // Signing is opt-in so a clone without a keystore still builds. CI passes
+    // the key in through these environment variables; see
+    // docs/BUILD_ANDROID.md for the secrets. Keeping the config out of the
+    // build entirely (rather than leaving it empty) avoids Gradle complaining
+    // about a signing config without a store file.
+    def releaseKeystore = System.getenv("MYCINEMA_KEYSTORE")
+    if (releaseKeystore) {
+        signingConfigs {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv("MYCINEMA_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("MYCINEMA_KEY_ALIAS")
+                keyPassword System.getenv("MYCINEMA_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            def keystore = System.getenv("MYCINEMA_KEYSTORE")
+            if (keystore) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

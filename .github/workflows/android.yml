@@ -1,0 +1,272 @@
+name: Verify and release APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check required files exist
+        run: |
+          required=(
+            package.json
+            package-lock.json
+            capacitor.config.json
+            www/index.html
+            www/manifest.webmanifest
+            www/js/app.js
+            www/js/library.js
+            www/js/player.js
+            www/js/core/config.js
+            www/js/core/updates.js
+            www/js/media/native-provider.js
+            www/assets/icon.svg
+            plugins/mycinema-media/package.json
+            plugins/mycinema-media/android/src/main/AndroidManifest.xml
+            plugins/mycinema-media/android/src/main/java/com/myplayer/cinema/media/MyCinemaMediaPlugin.kt
+            android/settings.gradle
+            android/app/build.gradle
+            android/gradlew
+          )
+          missing=""
+          for file in "${required[@]}"; do
+            [ -e "$file" ] || missing="$missing $file"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required files:$missing"
+            exit 1
+          fi
+          echo "All ${#required[@]} required files are present."
+
+      - name: Check JavaScript syntax
+        run: |
+          failed=""
+          count=0
+          while IFS= read -r file; do
+            count=$((count + 1))
+            node --check "$file" || failed="$failed $file"
+          done < <(find www scripts -type f \( -name '*.js' -o -name '*.mjs' \) | sort)
+          if [ -n "$failed" ]; then
+            echo "::error::Syntax errors in:$failed"
+            exit 1
+          fi
+          echo "Checked $count JavaScript files."
+
+      - name: Check the version is consistent
+        run: |
+          version=$(node -p "require('./package.json').version")
+          web=$(node -p "
+            const fs = require('node:fs');
+            const source = fs.readFileSync('www/js/core/config.js', 'utf8');
+            const match = source.match(/APP_VERSION\s*=\s*'([^']+)'/);
+            match ? match[1] : '';
+          ")
+          echo "package.json: $version / www/js/core/config.js: ${web:-missing}"
+          if [ "$version" != "$web" ]; then
+            echo "::error::Bump APP_VERSION in www/js/core/config.js to $version (the app compares its own version with the release tag)."
+            exit 1
+          fi
+
+      - name: Check the Capacitor config matches the package
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const cap = JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8'));
+          const problems = [];
+          if (cap.webDir !== 'www') problems.push(`webDir is "${cap.webDir}", expected "www"`);
+          if (!fs.existsSync(`${cap.webDir}/index.html`)) problems.push('webDir has no index.html');
+          if (!cap.appId || !cap.appName) problems.push('appId/appName missing');
+          if (!pkg.dependencies?.['mycinema-media']) problems.push('mycinema-media plugin is not a dependency');
+          if (problems.length) {
+            console.error(problems.join('\n'));
+            process.exit(1);
+          }
+          console.log(`Config OK: ${cap.appId} (${cap.appName}), webDir "${cap.webDir}".`);
+          JS
+
+  build:
+    name: Build the APK
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install the SDK packages the project compiles against
+        run: sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Decode the release keystore
+        if: env.KEYSTORE_BASE64 != ''
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/mycinema-release.jks
+          echo "MYCINEMA_KEYSTORE=$PWD/android/mycinema-release.jks" >> "$GITHUB_ENV"
+          echo "Release keystore decoded."
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'plugins/**/build.gradle') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Read the app version
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          IFS=. read -r major minor patch <<< "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "code=$((major * 10000 + minor * 100 + patch))" >> "$GITHUB_OUTPUT"
+          echo "package.json version: $version"
+
+      - name: Copy the web layer into the Android project
+        run: npx cap sync android
+
+      - name: Point Gradle at the SDK and align the version numbers
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          sed -i "s/versionCode .*/versionCode ${{ steps.version.outputs.code }}/" android/app/build.gradle
+          sed -i "s/versionName \".*\"/versionName \"${{ steps.version.outputs.version }}\"/" android/app/build.gradle
+          grep -E 'versionCode|versionName' android/app/build.gradle
+
+      - name: Build the APK
+        id: gradle
+        env:
+          MYCINEMA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MYCINEMA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MYCINEMA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          cd android
+          if [ -n "$MYCINEMA_KEYSTORE" ]; then
+            echo "Building a signed release APK."
+            ./gradlew assembleRelease --no-daemon --stacktrace
+            echo "apk=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret — building a debug APK. In-app updates will not install over each other until the app is signed with a stable key."
+            ./gradlew assembleDebug --no-daemon --stacktrace
+            echo "apk=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package the APK
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist
+          cp "android/${{ steps.gradle.outputs.apk }}" "dist/MyCinema-$VERSION.apk"
+          cd dist
+          sha256sum "MyCinema-$VERSION.apk" > SHA256SUMS.txt
+          cd ..
+          node - <<'JS'
+          const { execSync } = require('node:child_process');
+          const fs = require('node:fs');
+
+          const version = process.env.VERSION;
+          const repo = process.env.REPO;
+          const notes = execSync('git log --pretty=format:"- %s" -15').toString().trim();
+          const manifest = {
+            version,
+            apk: `MyCinema-${version}.apk`,
+            apkUrl: `https://github.com/${repo}/releases/download/v${version}/MyCinema-${version}.apk`,
+            notes,
+            publishedAt: new Date().toISOString()
+          };
+          fs.writeFileSync('dist/update.json', `${JSON.stringify(manifest, null, 2)}\n`);
+          console.log(JSON.stringify(manifest, null, 2));
+          JS
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyCinema-${{ steps.version.outputs.version }}-apk
+          path: |
+            dist/MyCinema-*.apk
+            dist/update.json
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check whether this version was already released
+        id: check
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $tag already exists. Nothing to publish." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Publishing $tag." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Publish the GitHub release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          version="${{ steps.version.outputs.version }}"
+          gh release create "$tag" dist/MyCinema-"$version".apk dist/update.json dist/SHA256SUMS.txt \
+            --title "MyCinema $version" \
+            --generate-notes \
+            --target "$GITHUB_SHA"
+          echo "Published $tag."
