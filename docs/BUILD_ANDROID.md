@@ -150,11 +150,22 @@ debug APK instead), so a fresh clone still compiles.
 
 ### Signing in CI (needed for in-app updates)
 
-Add four repository secrets: `ANDROID_KEYSTORE_BASE64` (the `.jks`,
+Four repository secrets are configured: `ANDROID_KEYSTORE_BASE64` (the `.jks`,
 base64-encoded), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
-`ANDROID_KEY_PASSWORD`. The workflow decodes the keystore, exports
-`MYCINEMA_KEYSTORE`, and builds `assembleRelease`; if the secret is missing it
-logs a warning and publishes the debug APK.
+`ANDROID_KEY_PASSWORD`. The workflow decodes the keystore, checks that it can be
+read, exports `MYCINEMA_KEYSTORE`, builds `assembleRelease`, and verifies with
+`apksigner` that the APK carries the `CN=MyCinema` certificate. A `master` push
+without the key now **fails** rather than publishing a debug APK; pull-request
+builds may still use the debug key for testing.
+
+The key itself is deliberately not in git. It lives in
+`D:\PROJECTS\MyPlayer\.signing\` together with `credentials.txt`. Keep a backup
+of that folder: losing it means future APKs can no longer update the installed
+app.
+
+Builds published before 1.1.1 were debug-signed on ephemeral CI runners, so
+Android cannot install 1.1.1 over them. Uninstall the old MyCinema once, install
+1.1.1 manually, and from then on **Install update** works in place.
 
 **Keep the key.** Android will only install an update over an app signed with the
 same certificate. Debug builds from different CI runs have different debug keys,
@@ -186,9 +197,14 @@ The APK is shared through the `FileProvider` already declared in
 (`${applicationId}.fileprovider`, whose `file_paths.xml` exposes the cache
 directory). The plugin manifest only adds `REQUEST_INSTALL_PACKAGES`.
 
-The manifest requests `REQUEST_INSTALL_PACKAGES`. On the first install Android
-shows *Install unknown apps* for MyCinema; after that confirmation the update
-installs in place and the app keeps its data (library folders, resume positions).
+The manifest requests `REQUEST_INSTALL_PACKAGES`. If *Install unknown apps* is
+off, `installUpdate` opens that settings screen for MyCinema and the app asks the
+user to tap **Install update** again instead of downloading an APK Android will
+refuse. Before launching the installer it compares the APK's `versionCode` and
+SHA-256 signing certificate with the installed app; a different key (or an older
+build) is reported in the sheet with instructions instead of the generic
+*App not installed* dialog. After that confirmation the update installs in place
+and the app keeps its data (library folders, resume positions).
 
 In a browser there is no plugin, so the same button opens the APK URL as a
 download.

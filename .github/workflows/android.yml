@@ -149,6 +149,15 @@ jobs:
           echo "MYCINEMA_KEYSTORE=$PWD/android/mycinema-release.jks" >> "$GITHUB_ENV"
           echo "Release keystore decoded."
 
+      - name: Verify the release keystore
+        if: env.KEYSTORE_BASE64 != ''
+        env:
+          MYCINEMA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          keytool -list -keystore android/mycinema-release.jks \
+            -storepass "$MYCINEMA_KEYSTORE_PASSWORD" | grep -E "mycinema|Keystore type"
+          echo "Signing key is readable."
+
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -196,11 +205,24 @@ jobs:
             ./gradlew assembleRelease --no-daemon --stacktrace
             echo "apk=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
             echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not configured. A debug-signed APK cannot replace the installed app, so this release is stopped. Add the four signing secrets described in docs/BUILD_ANDROID.md."
+            exit 1
           else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret — building a debug APK. In-app updates will not install over each other until the app is signed with a stable key."
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret — building a debug APK for testing only."
             ./gradlew assembleDebug --no-daemon --stacktrace
             echo "apk=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
             echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify the APK signature
+        if: steps.gradle.outputs.signed == 'true'
+        run: |
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$apksigner" verify --print-certs "android/${{ steps.gradle.outputs.apk }}" | tee /tmp/apk-certs.txt
+          if ! grep -q "CN=MyCinema" /tmp/apk-certs.txt; then
+            echo "::error::The APK was not signed with the MyCinema release key."
+            exit 1
           fi
 
       - name: Package the APK

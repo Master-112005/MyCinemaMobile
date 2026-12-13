@@ -72,9 +72,10 @@ publish — but produces an APK instead of a desktop installer:
 2. **Build** (after verify): installs JDK 21 and the Android SDK, runs
    `npx cap sync android`, stamps `versionCode`/`versionName` from
    `package.json`, builds with Gradle, and uploads `MyCinema-<version>.apk`,
-   `update.json` and `SHA256SUMS.txt` as a workflow artifact. If the signing
-   secrets below are present it builds a signed release APK, otherwise a debug
-   APK.
+   `update.json` and `SHA256SUMS.txt` as a workflow artifact. With the signing
+   secrets below it builds a signed release APK; a `master` push without them
+   fails instead of publishing a debug APK that cannot update itself.
+   Pull-request runs may still build a debug APK for testing.
 3. **Publish**: on `master`, if no release exists for `v<version>` yet, it creates
    one with the APK, `update.json` and checksums attached. Bumping the version
    in `package.json` is therefore all it takes to ship a new build.
@@ -84,9 +85,9 @@ You can also trigger it by hand from the **Actions** tab
 
 ### Release signing (required for in-app updates)
 
-Android only installs an update over an app with the **same signing key**. CI
-builds a debug APK by default, and debug keys differ per runner, so automatic
-updates need a stable release key. Add these repository secrets
+Android only installs an update over an app with the **same signing key**. Debug
+keys differ per runner, so automatic updates need a stable release key. The
+repository has these secrets configured
 (*Settings → Secrets and variables → Actions*):
 
 | Secret | Contents |
@@ -105,9 +106,17 @@ base64 -w0 mycinema-release.jks > mycinema-release.jks.base64   # macOS: base64
 ```
 
 With those secrets set, every release is signed with the same key and the
-in-app **Install update** button can replace the installed app. Without them the
-app still detects and downloads updates, but Android refuses to install them
-over an existing build.
+in-app **Install update** button can replace the installed app.
+
+MyCinema's key was generated on 13 December 2026 and is kept **outside git** in
+`D:\PROJECTS\MyPlayer\.signing\` (`mycinema-release.jks` + `credentials.txt`);
+the four CI secrets were created from it. Back that folder up: if the key is
+lost, no future APK can update an installed copy.
+
+Builds released before 1.1.1 were debug-signed with a key that no longer exists,
+so they cannot install 1.1.1 over themselves. Install 1.1.1 once by hand
+(uninstall the old MyCinema first if Android says *App not installed*). Every
+release after that updates in place and keeps its data.
 
 ## Updates
 
@@ -116,6 +125,14 @@ hours) it reads the latest GitHub release, compares the tag with `APP_VERSION`,
 and, if it is newer, shows a bar under the header plus a sheet with the release
 notes. **Install update** streams the APK with a progress bar and hands it to
 the Android installer; in a browser it falls back to a normal download.
+
+Before downloading, the plugin makes sure MyCinema is allowed to install
+unknown apps and opens the matching system screen if it is not. After the
+download it checks the APK's `versionCode` and signing certificate against the
+installed app, so a mismatched build produces a clear message instead of
+Android's generic *App not installed* dialog. Once the file is valid, the
+installer is launched on the main thread — some OEM builds ignore a launch from
+a background thread.
 
 - The check reads `https://api.github.com/repos/Master-112005/MyPlayerMobile/releases/latest`
   (the API is used because GitHub only sends CORS headers on `api.github.com`).

@@ -463,6 +463,7 @@ export function createLibraryView({ onPlay }) {
   function setUpdateProgress(percent, visible) {
     dom.updateProgress.hidden = !visible;
     dom.updateProgressLabel.hidden = !visible;
+    dom.updateProgressLabel.classList.remove('is-note');
     if (!visible) {
       dom.updateProgressFill.style.width = '0%';
       return;
@@ -471,6 +472,14 @@ export function createLibraryView({ onPlay }) {
     dom.updateProgressFill.style.width = `${value}%`;
     dom.updateProgressLabel.textContent =
       value >= 100 ? 'Opening the installer…' : `Downloading… ${Math.round(value)}%`;
+  }
+
+  /** Leave a readable explanation in the sheet when Android refuses the APK. */
+  function showUpdateNote(text) {
+    dom.updateProgress.hidden = true;
+    dom.updateProgressLabel.hidden = false;
+    dom.updateProgressLabel.textContent = text;
+    dom.updateProgressLabel.classList.add('is-note');
   }
 
   function renderUpdateStatus() {
@@ -606,6 +615,13 @@ export function createLibraryView({ onPlay }) {
         onProgress: (percent) => setUpdateProgress(percent, true)
       });
 
+      if (result.mode === 'permission' || result.mode === 'blocked') {
+        setUpdateProgress(0, false);
+        showUpdateNote(result.error);
+        status(result.error, 8000);
+        return;
+      }
+
       if (result.mode === 'native' && result.started) {
         setUpdateProgress(100, true);
         status('Downloaded. Confirm the install prompt.', 4200);
@@ -614,7 +630,12 @@ export function createLibraryView({ onPlay }) {
 
       if (result.started) {
         closeUpdateSheet();
-        status('Download started in your browser.', 3400);
+        status(
+          result.error
+            ? 'Automatic install failed. The download opened in your browser.'
+            : 'Download started in your browser.',
+          3800
+        );
         return;
       }
 

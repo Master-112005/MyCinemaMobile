@@ -276,7 +276,21 @@ export async function installRelease(release, { onProgress } = {}) {
         const percent = Number(event?.percent);
         if (Number.isFinite(percent)) onProgress?.(Math.max(0, Math.min(100, percent)));
       });
-      await api.installUpdate({ url: release.apkUrl, name: release.apkName || '' });
+      const result = await api.installUpdate({ url: release.apkUrl, name: release.apkName || '' });
+      if (result?.needsPermission) {
+        return {
+          started: false,
+          mode: 'permission',
+          error: 'Allow installs from MyCinema in the settings screen, then tap Install update again.'
+        };
+      }
+      if (result?.blocked) {
+        return {
+          started: false,
+          mode: 'blocked',
+          error: result.error || 'Android blocked this update.'
+        };
+      }
       onProgress?.(100);
       return { started: true, mode: 'native', error: null };
     } catch (error) {

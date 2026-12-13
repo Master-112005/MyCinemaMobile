@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.util.Size
 import androidx.activity.result.ActivityResult
@@ -33,6 +35,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * MyCinema's bridge to the device's video library.
@@ -518,9 +521,12 @@ class MyCinemaMediaPlugin : Plugin() {
     /**
      * Download an APK and hand it to the system installer.
      *
-     * Progress arrives as `updateProgress` events (`{ percent }`); the call
-     * resolves once the installer is in front of the app. Failures are rejected
-     * so the web layer can fall back to a browser download.
+     * Progress arrives as `updateProgress` events (`{ percent }`). The call
+     * resolves with `{ started: true }` once the installer is in front of the
+     * app, `{ needsPermission: true }` when Android's unknown-apps switch is
+     * off, or `{ blocked: true, reason, error }` when the APK cannot be
+     * installed. Real failures are rejected so the web layer can fall back to a
+     * browser download.
      */
     @PluginMethod
     fun installUpdate(call: PluginCall) {
@@ -529,19 +535,121 @@ class MyCinemaMediaPlugin : Plugin() {
             call.reject("url is required")
             return
         }
+
+        // Android 8+ gates APK installs behind a per-app switch. If it is off,
+        // open the right settings screen instead of downloading 5 MB that the
+        // installer will silently refuse.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            openUnknownSourcesSettings()
+            call.resolve(JSObject().put("started", false).put("needsPermission", true))
+            return
+        }
+
         val fileName = apkNameFor(call.getString("name") ?: "", urlString)
 
         background {
             val target = File(updateCache, fileName)
             try {
                 downloadFile(urlString, target) { percent -> emitUpdateProgress(percent) }
+                verifyUpdate(target)
                 emitUpdateProgress(100)
-                openInstaller(target)
-                call.resolve(JSObject().put("started", true))
+                // Launch the installer on the main thread: some OEM builds
+                // mis-handle startActivity from a worker thread.
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        openInstaller(target)
+                        call.resolve(JSObject().put("started", true))
+                    } catch (error: Exception) {
+                        target.delete()
+                        call.reject("could not open the installer", error)
+                    }
+                }
+            } catch (blocked: UpdateBlockedException) {
+                target.delete()
+                call.resolve(
+                    JSObject()
+                        .put("started", false)
+                        .put("blocked", true)
+                        .put("reason", blocked.reason)
+                        .put("error", blocked.message ?: "Android blocked this update")
+                )
             } catch (error: Exception) {
                 target.delete()
                 call.reject("could not install the update", error)
             }
+        }
+    }
+
+    private class UpdateBlockedException(val reason: String, message: String) : Exception(message)
+
+    /** Reject obviously un-installable APKs before the system dialog appears. */
+    private fun verifyUpdate(apk: File) {
+        val manager = context.packageManager
+        val flags = packageInfoFlags()
+        val installed = manager.getPackageInfo(context.packageName, flags)
+        val archive = manager.getPackageArchiveInfo(apk.absolutePath, flags)
+            ?: throw UpdateBlockedException("invalid", "the download is not a valid APK")
+
+        if (versionCodeOf(archive) < versionCodeOf(installed)) {
+            throw UpdateBlockedException("downgrade", "the downloaded build is older than the installed app")
+        }
+
+        val current = signerDigests(installed)
+        val next = signerDigests(archive)
+        if (current.isNotEmpty() && next.isNotEmpty() && current != next) {
+            throw UpdateBlockedException(
+                "signature",
+                "This update was signed with a different key, so Android will not " +
+                    "install it over the current copy. Uninstall MyCinema once, install " +
+                    "the APK from GitHub, and later updates will install normally."
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageInfoFlags(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+
+    @Suppress("DEPRECATION")
+    private fun versionCodeOf(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+
+    @Suppress("DEPRECATION")
+    private fun signerDigests(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signing = info.signingInfo ?: return emptySet()
+            signing.apkContentsSigners
+        } else {
+            info.signatures ?: return emptySet()
+        }
+        return signatures.mapTo(mutableSetOf()) { signature ->
+            MessageDigest.getInstance("SHA-256")
+                .digest(signature.toByteArray())
+                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+        }
+    }
+
+    private fun openUnknownSourcesSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                )
+            } else {
+                Intent(Settings.ACTION_SECURITY_SETTINGS)
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            // Some OEM builds hide the screen; the installer still prompts.
         }
     }
 
