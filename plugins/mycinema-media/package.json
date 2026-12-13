@@ -1,0 +1,20 @@
+{
+  "name": "mycinema-media",
+  "version": "1.0.0",
+  "description": "Android MediaStore bridge for MyCinema Mobile: lists device videos, serves thumbnails and playable stream URLs.",
+  "main": "src/index.js",
+  "module": "src/index.js",
+  "files": [
+    "android/",
+    "src/"
+  ],
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=7.0.0"
+  },
+  "private": true
+}

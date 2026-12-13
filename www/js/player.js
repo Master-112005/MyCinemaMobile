@@ -1,0 +1,987 @@
+// Player view.
+//
+// A touch-first rebuild of the desktop CinemaPlayer control layer:
+// auto-hiding chrome, double-tap seeking, resume, speed, fit, sidecar
+// subtitles, and next/previous inside the current shelf.
+
+import { $, el, on } from './core/dom.js';
+import { icon } from './core/icons.js';
+import { clamp, timeText } from './core/format.js';
+import {
+  clearResume,
+  getResume,
+  getSettings,
+  patchSettings,
+  saveResume
+} from './core/store.js';
+import { haptic, keepAwake, lockOrientation, unlockOrientation } from './core/platform.js';
+import { parseSubtitles, SubtitleTrack } from './media/subtitles.js';
+import { getPoster } from './media/poster.js';
+import { mediaSource } from './media/index.js';
+
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const SUB_POSITIONS = [
+  { value: 'bottom', label: 'Bottom' },
+  { value: 'top', label: 'Top' }
+];
+const SUB_SIZES = [
+  { value: '0.75', label: 'Small' },
+  { value: '1', label: 'Medium' },
+  { value: '1.25', label: 'Large' },
+  { value: '1.5', label: 'Extra large' }
+];
+const FIT_MODES = [
+  { value: 'contain', label: 'Fit' },
+  { value: 'cover', label: 'Fill' }
+];
+
+const HIDE_DELAY = 3200;
+const TAP_WINDOW = 250;
+const SAVE_INTERVAL = 3500;
+
+export function createPlayerView({ onRequestClose }) {
+  const dom = {
+    view: $('#playerView'),
+    element: $('#player'),
+    video: $('#video'),
+    stage: $('#stage'),
+    title: $('#playerTitle'),
+    kicker: $('#playerKicker'),
+    back: $('#backButton'),
+    more: $('#moreButton'),
+    transport: $('#transport'),
+    toggle: $('#togglePlay'),
+    skipBack: $('#skipBack'),
+    skipForward: $('#skipForward'),
+    seek: $('#seek'),
+    seekBuffer: $('#seekBuffer'),
+    seekFill: $('#seekFill'),
+    seekKnob: $('#seekKnob'),
+    seekHint: $('#seekHint'),
+    currentTime: $('#currentTime'),
+    remainingTime: $('#remainingTime'),
+    prev: $('#prevVideo'),
+    next: $('#nextVideo'),
+    subtitlesButton: $('#subtitlesButton'),
+    speedButton: $('#speedButton'),
+    speedBadge: $('#speedBadge'),
+    muteButton: $('#muteButton'),
+    fitButton: $('#fitButton'),
+    rotateButton: $('#rotateButton'),
+    resumePill: $('#resumePill'),
+    status: $('#playerStatus'),
+    error: $('#playerError'),
+    subtitleLayer: $('#subtitleLayer'),
+    flashLeft: $('#tapFlashLeft'),
+    flashRight: $('#tapFlashRight'),
+    fastSeek: $('#fastSeek'),
+    fastSeekIcon: $('#fastSeekIcon'),
+    fastSeekTime: $('#fastSeekTime'),
+    sheet: $('#playerSheet'),
+    sheetBackdrop: $('#playerSheetBackdrop'),
+    sheetClose: $('#playerSheetClose'),
+    speedOptions: $('#speedOptions'),
+    subtitlePositionOptions: $('#subtitlePositionOptions'),
+    subtitleSizeOptions: $('#subtitleSizeOptions'),
+    fitOptions: $('#fitOptions'),
+    subtitleState: $('#subtitleState'),
+    loadSubtitle: $('#loadSubtitle'),
+    subtitleInput: $('#subtitleInput'),
+    resumeToggle: $('#playerResumeToggle')
+  };
+
+  const subtitles = new SubtitleTrack(dom.subtitleLayer);
+
+  let settings = getSettings();
+  let queue = { items: [], index: 0 };
+  let item = null;
+  let open = false;
+  let hideTimer = 0;
+  let statusTimer = 0;
+  let tapTimer = 0;
+  let lastSave = 0;
+  let seeking = false;
+  let wasPlayingBeforeScrub = false;
+  let releaseWakeLock = null;
+  let resumeTarget = null;
+  let landscapeLocked = false;
+  let sheetOpen = false;
+  let lastVolume = 1;
+  let muted = false;
+
+  // ---------- helpers ----------
+
+  function currentItem() {
+    return queue.items[queue.index] || null;
+  }
+
+  function setStatus(message, hold = 1400) {
+    clearTimeout(statusTimer);
+    dom.status.textContent = message;
+    dom.status.classList.add('is-visible');
+    statusTimer = setTimeout(() => dom.status.classList.remove('is-visible'), hold);
+  }
+
+  function showError(message) {
+    dom.error.textContent = message;
+    dom.error.hidden = false;
+  }
+
+  function clearError() {
+    dom.error.hidden = true;
+    dom.error.textContent = '';
+  }
+
+  function controlsVisible() {
+    return !dom.element.classList.contains('controls-hidden');
+  }
+
+  function showControls(persist = false) {
+    dom.element.classList.remove('controls-hidden');
+    clearTimeout(hideTimer);
+    if (!persist && !videoPaused()) scheduleHide();
+  }
+
+  function hideControls() {
+    dom.element.classList.add('controls-hidden');
+    closeSheet();
+  }
+
+  function scheduleHide() {
+    clearTimeout(hideTimer);
+    if (videoPaused() || sheetOpen) return;
+    hideTimer = setTimeout(hideControls, HIDE_DELAY);
+  }
+
+  function videoPaused() {
+    return dom.video.paused;
+  }
+
+  // ---------- resume ----------
+
+  function persistPosition(force = false) {
+    if (!item || !settings.resumePlayback) return;
+    const now = Date.now();
+    if (!force && now - lastSave < SAVE_INTERVAL) return;
+    lastSave = now;
+    const duration = dom.video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    saveResume(item.id, dom.video.currentTime, duration);
+  }
+
+  // ---------- playback ----------
+
+  async function openItem(nextItem, { autoplay = true, resume = true } = {}) {
+    item = nextItem;
+    clearError();
+    dom.error.hidden = true;
+    dom.element.classList.add('is-loading');
+    dom.resumePill.hidden = true;
+    resumeTarget = null;
+    subtitles.unload();
+    updateSubtitleState();
+
+    dom.title.textContent = item.title;
+    dom.kicker.textContent = item.folder || 'Now playing';
+    document.title = `${item.title} · MyCinema`;
+
+    const source = mediaSource();
+    let url = '';
+    try {
+      url = (await source?.streamUrlFor?.(item)) || source?.streamUrl?.(item) || item.url || '';
+    } catch {
+      url = '';
+    }
+    if (!url) {
+      dom.element.classList.remove('is-loading');
+      showError('This video is no longer available. Re-import it to continue.');
+      return;
+    }
+
+    dom.video.src = url;
+    dom.video.playbackRate = Number(settings.speed) || 1;
+    updateSpeedBadge();
+    dom.video.load();
+    updateNavButtons();
+    resetTimeline();
+
+    // Try a cached/native thumbnail as a first frame so the screen is never blank.
+    void getPoster(item.id, {
+      url,
+      thumb: source?.thumbnailFor ? () => source.thumbnailFor(item) : null
+    }).then((poster) => {
+      if (poster && item?.id === nextItem.id && !dom.video.videoWidth) {
+        dom.video.poster = poster;
+      }
+    });
+
+    if (resume && settings.resumePlayback) {
+      const saved = getResume(item.id);
+      if (saved) resumeTarget = saved;
+    }
+
+    if (autoplay) {
+      try {
+        await dom.video.play();
+      } catch {
+        // Autoplay is allowed for muted content; if the browser still blocks
+        // it we simply leave the big play button visible.
+        dom.toggle.dataset.state = 'paused';
+      }
+    }
+  }
+
+  function resetTimeline() {
+    dom.currentTime.textContent = '0:00';
+    dom.remainingTime.textContent = '-0:00';
+    dom.seekFill.style.width = '0%';
+    dom.seekBuffer.style.width = '0%';
+    dom.seekKnob.style.left = '0%';
+  }
+
+  function updateNavButtons() {
+    dom.prev.disabled = queue.index <= 0;
+    dom.next.disabled = queue.index >= queue.items.length - 1;
+    dom.prev.style.opacity = dom.prev.disabled ? '0.35' : '';
+    dom.next.style.opacity = dom.next.disabled ? '0.35' : '';
+  }
+
+  function updateSpeedBadge() {
+    if (!dom.speedBadge) return;
+    const speed = Number(settings.speed) || 1;
+    dom.speedBadge.textContent = speed === 1 ? '1×' : `${speed}×`;
+    dom.speedBadge.style.display = speed === 1 ? 'none' : '';
+  }
+
+  function updateMuteIcon() {
+    if (!dom.muteButton) return;
+    dom.muteButton.innerHTML = icon(muted ? 'mute' : 'volume');
+    dom.muteButton.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+  }
+
+  async function play() {
+    try {
+      await dom.video.play();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function pause() {
+    dom.video.pause();
+  }
+
+  function togglePlay() {
+    if (dom.video.paused) void play();
+    else pause();
+    showControls();
+  }
+
+  function seekBy(seconds, { feedback = true } = {}) {
+    const duration = dom.video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const next = clamp(dom.video.currentTime + seconds, 0, duration - 0.25);
+    dom.video.currentTime = next;
+    if (feedback) setStatus(seconds > 0 ? `+${seconds}s` : `${seconds}s`);
+    showControls();
+    void updateTimeline();
+  }
+
+  function goTo(index) {
+    if (index < 0 || index >= queue.items.length) return;
+    persistPosition(true);
+    queue.index = index;
+    void openItem(queue.items[index], { autoplay: true, resume: true });
+    showControls();
+  }
+
+  function next() {
+    if (queue.index < queue.items.length - 1) goTo(queue.index + 1);
+    else setStatus('End of shelf');
+  }
+
+  function prev() {
+    // Match the usual media convention: restart the video first.
+    if (dom.video.currentTime > 4) {
+      dom.video.currentTime = 0;
+      setStatus('Restarted');
+      return;
+    }
+    if (queue.index > 0) goTo(queue.index - 1);
+  }
+
+  // ---------- timeline ----------
+
+  async function updateTimeline() {
+    const duration = Number(dom.video.duration) || 0;
+    const current = Number(dom.video.currentTime) || 0;
+
+    if (!seeking) {
+      dom.currentTime.textContent = timeText(current);
+      dom.remainingTime.textContent = `-${timeText(Math.max(0, duration - current))}`;
+      const percent = duration ? (current / duration) * 100 : 0;
+      dom.seekFill.style.width = `${percent}%`;
+      dom.seekKnob.style.left = `${percent}%`;
+    }
+
+    const buffered = dom.video.buffered;
+    if (buffered?.length && duration) {
+      dom.seekBuffer.style.width = `${(buffered.end(buffered.length - 1) / duration) * 100}%`;
+    }
+
+    subtitles.update(current);
+  }
+
+  function seekFromPointer(event) {
+    const rect = dom.seek.getBoundingClientRect();
+    const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const duration = Number(dom.video.duration) || 0;
+    if (!duration) return 0;
+    const target = ratio * duration;
+    dom.seekFill.style.width = `${ratio * 100}%`;
+    dom.seekKnob.style.left = `${ratio * 100}%`;
+    dom.currentTime.textContent = timeText(target);
+    dom.remainingTime.textContent = `-${timeText(Math.max(0, duration - target))}`;
+    dom.seekHint.textContent = timeText(target);
+    return target;
+  }
+
+  let pendingSeek = 0;
+  on(dom.seek, 'pointerdown', (event) => {
+    if (!Number.isFinite(dom.video.duration)) return;
+    seeking = true;
+    wasPlayingBeforeScrub = !dom.video.paused;
+    dom.seek.classList.add('is-scrubbing');
+    dom.seek.setPointerCapture?.(event.pointerId);
+    seekFromPointer(event);
+  });
+
+  on(dom.seek, 'pointermove', (event) => {
+    if (!seeking) return;
+    pendingSeek = seekFromPointer(event);
+    showControls(true);
+  });
+
+  function finishSeek() {
+    if (!seeking) return;
+    seeking = false;
+    dom.seek.classList.remove('is-scrubbing');
+    if (Number.isFinite(pendingSeek) && pendingSeek > 0) dom.video.currentTime = pendingSeek;
+    pendingSeek = 0;
+    void updateTimeline();
+    if (wasPlayingBeforeScrub) void play();
+    scheduleHide();
+  }
+
+  on(dom.seek, 'pointerup', finishSeek);
+  on(dom.seek, 'pointercancel', finishSeek);
+  on(dom.seek, 'lostpointercapture', finishSeek);
+
+  // ---------- tap, double-tap, press & hold ----------
+  //
+  //   tap                → show/hide the controls (or play/pause, per settings)
+  //   double tap         → ±10 s, on the half that was tapped
+  //   press & hold       → scrub that direction at 2× for as long as the finger
+  //                        stays down; playback pauses while holding and
+  //                        resumes where it left off on release
+
+  const HOLD_DELAY = 340; // ms a press must last before it becomes a hold
+  const HOLD_RATE = 2; // seconds of video per second of holding
+  const HOLD_SLOP = 16; // px of movement tolerated before the hold starts
+  const HOLD_ABORT = 64; // vertical px that cancels an active hold
+  const HOLD_STEP = 0.12; // smallest seek applied to the element, in seconds
+
+  let hold = null;
+  let suppressTapUntil = 0;
+  let tapCount = 0;
+
+  function stageSide(event) {
+    const rect = dom.stage.getBoundingClientRect();
+    return event.clientX < rect.left + rect.width / 2 ? -1 : 1;
+  }
+
+  function beginHold() {
+    if (!hold) return;
+    const duration = Number(dom.video.duration) || 0;
+    if (!duration) {
+      hold = null;
+      return;
+    }
+
+    hold.active = true;
+    hold.base = Number(dom.video.currentTime) || 0;
+    hold.applied = hold.base;
+    hold.startedAt = performance.now();
+    hold.wasPlaying = !dom.video.paused;
+
+    if (hold.wasPlaying) dom.video.pause();
+    clearTimeout(hideTimer);
+    dom.element.classList.remove('controls-hidden');
+    dom.element.classList.add('is-holding');
+    dom.fastSeek.hidden = false;
+    dom.fastSeek.dataset.dir = hold.direction < 0 ? 'back' : 'forward';
+    dom.fastSeekIcon.innerHTML = icon(hold.direction < 0 ? 'skipBack' : 'skipForward');
+    paintHoldTime(hold.base);
+    haptic('medium');
+    hold.raf = requestAnimationFrame(tickHold);
+  }
+
+  function tickHold(now) {
+    if (!hold?.active) return;
+    const duration = Number(dom.video.duration) || 0;
+    const elapsed = (now - hold.startedAt) / 1000;
+    const target = clamp(
+      hold.base + hold.direction * HOLD_RATE * elapsed,
+      0,
+      Math.max(0, duration - 0.1)
+    );
+
+    // Seeking is expensive on a phone: only touch the element when the
+    // playhead actually moved enough to matter.
+    if (Math.abs(target - hold.applied) >= HOLD_STEP) {
+      hold.applied = target;
+      dom.video.currentTime = target;
+    }
+    paintHoldTime(target);
+    hold.raf = requestAnimationFrame(tickHold);
+  }
+
+  function paintHoldTime(seconds) {
+    const duration = Number(dom.video.duration) || 0;
+    const percent = duration ? (seconds / duration) * 100 : 0;
+    dom.seekFill.style.width = `${percent}%`;
+    dom.seekKnob.style.left = `${percent}%`;
+    dom.currentTime.textContent = timeText(seconds);
+    dom.remainingTime.textContent = `-${timeText(Math.max(0, duration - seconds))}`;
+    dom.fastSeekTime.textContent = timeText(seconds);
+  }
+
+  function endHold({ resume = true } = {}) {
+    if (!hold?.active) return;
+    const wasPlaying = hold.wasPlaying;
+    hold.active = false;
+    cancelAnimationFrame(hold.raf);
+    hold = null;
+    dom.element.classList.remove('is-holding');
+    dom.fastSeek.hidden = true;
+    void updateTimeline();
+    if (resume && wasPlaying) void play();
+    showControls();
+  }
+
+  function abandonHold() {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    if (hold.active) endHold({ resume: false });
+    else hold = null;
+  }
+
+  on(dom.stage, 'pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (hold || !Number.isFinite(dom.video.duration) || dom.video.ended) return;
+
+    const direction = stageSide(event);
+    hold = {
+      active: false,
+      direction,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerId: event.pointerId,
+      timer: 0,
+      raf: 0,
+      base: 0,
+      applied: 0,
+      startedAt: 0,
+      wasPlaying: false
+    };
+    try {
+      dom.stage.setPointerCapture(event.pointerId);
+    } catch {
+      /* capture is a nicety, not a requirement */
+    }
+    hold.timer = setTimeout(beginHold, HOLD_DELAY);
+  });
+
+  on(dom.stage, 'pointermove', (event) => {
+    if (!hold || event.pointerId !== hold.pointerId) return;
+    const dx = Math.abs(event.clientX - hold.startX);
+    const dy = Math.abs(event.clientY - hold.startY);
+
+    if (!hold.active) {
+      // A swipe before the timer fires is not a hold.
+      if (dx > HOLD_SLOP || dy > HOLD_SLOP) abandonHold();
+      return;
+    }
+    if (dy > HOLD_ABORT) endHold({ resume: false });
+  });
+
+  on(dom.stage, 'pointerup', (event) => {
+    if (!hold || event.pointerId !== hold.pointerId) return;
+    clearTimeout(hold.timer);
+    if (hold.active) {
+      // Swallow the click that a held press still generates.
+      suppressTapUntil = performance.now() + 700;
+      endHold();
+      return;
+    }
+    hold = null;
+  });
+
+  on(dom.stage, 'pointercancel', abandonHold);
+  on(dom.stage, 'lostpointercapture', abandonHold);
+  on(dom.stage, 'contextmenu', (event) => event.preventDefault());
+  on(dom.stage, 'dragstart', (event) => event.preventDefault());
+
+  on(dom.stage, 'click', (event) => {
+    if (performance.now() < suppressTapUntil) {
+      clearTimeout(tapTimer);
+      tapCount = 0;
+      return;
+    }
+
+    tapCount += 1;
+    if (tapCount === 1) {
+      tapTimer = setTimeout(() => {
+        tapCount = 0;
+        if (settings.tapToToggle) {
+          togglePlay();
+        } else if (controlsVisible()) {
+          hideControls();
+        } else {
+          showControls();
+        }
+      }, TAP_WINDOW);
+    } else {
+      clearTimeout(tapTimer);
+      tapCount = 0;
+      haptic('light');
+      if (stageSide(event) < 0) {
+        flash(dom.flashLeft);
+        seekBy(-10);
+      } else {
+        flash(dom.flashRight);
+        seekBy(10);
+      }
+    }
+  });
+
+  function flash(node) {
+    node.classList.remove('is-on');
+    // Force a reflow so the animation can restart on rapid taps.
+    void node.offsetWidth;
+    node.classList.add('is-on');
+    setTimeout(() => node.classList.remove('is-on'), 560);
+  }
+
+  // ---------- subtitle layer ----------
+
+  function applySubtitleStyle() {
+    const sub = settings.subtitleSettings || { position: 'bottom', size: '1' };
+    dom.subtitleLayer.classList.toggle('is-top', sub.position === 'top');
+    dom.subtitleLayer.style.setProperty('--sub-size', String(sub.size || '1'));
+  }
+
+  function updateSubtitleState() {
+    if (subtitles.loaded) {
+      dom.subtitleState.textContent = `${subtitles.name} · ${subtitles.cues.length} lines`;
+      dom.subtitlesButton.classList.add('is-active');
+    } else {
+      dom.subtitleState.textContent = 'None loaded';
+      dom.subtitlesButton.classList.remove('is-active');
+    }
+  }
+
+  async function loadSubtitleFile(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const cues = parseSubtitles(text);
+      if (!cues.length) {
+        setStatus('That file has no readable subtitles', 2400);
+        return;
+      }
+      subtitles.load(file.name.replace(/\.[^.]+$/, ''), cues);
+      updateSubtitleState();
+      subtitles.update(dom.video.currentTime);
+      setStatus(`Subtitles: ${cues.length} lines`, 2000);
+    } catch {
+      setStatus('Could not read that subtitle file', 2400);
+    }
+  }
+
+  on(dom.subtitleInput, 'change', (event) => {
+    const file = event.target.files?.[0];
+    dom.subtitleInput.value = '';
+    void loadSubtitleFile(file);
+  });
+
+  // ---------- options sheet ----------
+
+  function chips(values, current, onPick) {
+    return values.map((option) =>
+      el('button', {
+        class: `option-chip${String(option.value) === String(current) ? ' is-selected' : ''}`,
+        type: 'button',
+        text: option.label,
+        onclick: (event) => {
+          haptic('light');
+          onPick(option.value);
+          for (const sibling of event.currentTarget.parentElement.children) {
+            sibling.classList.toggle('is-selected', sibling === event.currentTarget);
+          }
+        }
+      })
+    );
+  }
+
+  function renderOptions() {
+    const speed = Number(settings.speed) || 1;
+    dom.speedOptions.replaceChildren(
+      ...chips(
+        SPEEDS.map((value) => ({ value, label: value === 1 ? 'Normal' : `${value}×` })),
+        speed,
+        (value) => {
+          dom.video.playbackRate = Number(value);
+          settings = patchSettings({ speed: Number(value) });
+          updateSpeedBadge();
+          setStatus(`Speed ${value}×`);
+        }
+      )
+    );
+
+    const sub = settings.subtitleSettings || { position: 'bottom', size: '1' };
+    dom.subtitlePositionOptions.replaceChildren(
+      ...chips(SUB_POSITIONS, sub.position, (value) => {
+        settings = patchSettings({ subtitleSettings: { ...sub, position: value } });
+        applySubtitleStyle();
+      })
+    );
+    dom.subtitleSizeOptions.replaceChildren(
+      ...chips(SUB_SIZES, sub.size, (value) => {
+        settings = patchSettings({ subtitleSettings: { ...sub, size: value } });
+        applySubtitleStyle();
+      })
+    );
+
+    dom.fitOptions.replaceChildren(
+      ...chips(FIT_MODES, settings.fitMode || 'contain', (value) => {
+        settings = patchSettings({ fitMode: value });
+        dom.element.classList.toggle('fit-cover', value === 'cover');
+      })
+    );
+
+    dom.resumeToggle.checked = Boolean(settings.resumePlayback);
+  }
+
+  function openSheet() {
+    if (sheetOpen) return;
+    sheetOpen = true;
+    clearTimeout(hideTimer);
+    renderOptions();
+    dom.sheet.hidden = false;
+    dom.sheetBackdrop.hidden = false;
+    requestAnimationFrame(() => {
+      dom.sheet.classList.add('is-open');
+      dom.sheetBackdrop.classList.add('is-open');
+    });
+    showControls(true);
+  }
+
+  function closeSheet() {
+    if (!sheetOpen) return;
+    sheetOpen = false;
+    dom.sheet.classList.remove('is-open');
+    dom.sheetBackdrop.classList.remove('is-open');
+    const finish = () => {
+      if (sheetOpen) return;
+      dom.sheet.hidden = true;
+      dom.sheetBackdrop.hidden = true;
+    };
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
+    else setTimeout(finish, 300);
+    scheduleHide();
+  }
+
+  on(dom.more, 'click', openSheet);
+  on(dom.sheetClose, 'click', closeSheet);
+  on(dom.sheetBackdrop, 'click', closeSheet);
+  on(dom.loadSubtitle, 'click', () => {
+    dom.subtitleInput.value = '';
+    dom.subtitleInput.click();
+  });
+  on(dom.resumeToggle, 'change', () => {
+    settings = patchSettings({ resumePlayback: dom.resumeToggle.checked });
+    setStatus(settings.resumePlayback ? 'Position remembered' : 'Resume off');
+  });
+
+  // ---------- media events ----------
+
+  on(dom.video, 'loadedmetadata', () => {
+    dom.element.classList.remove('is-loading');
+    dom.video.volume = muted ? 0 : lastVolume;
+    const resume = resumeTarget;
+    resumeTarget = null;
+    if (resume && Number.isFinite(resume.position)) {
+      const target = clamp(resume.position, 0, Math.max(0, dom.video.duration - 1));
+      dom.video.currentTime = target;
+      dom.resumePill.hidden = false;
+      dom.resumePill.textContent = 'Start over';
+      setStatus(`Resumed from ${timeText(target)}`, 2600);
+    }
+    void updateTimeline();
+  });
+
+  on(dom.video, 'play', () => {
+    dom.toggle.dataset.state = 'playing';
+    dom.element.classList.add('is-playing');
+    scheduleHide();
+    void (async () => {
+      if (!releaseWakeLock) releaseWakeLock = await keepAwake();
+    })();
+  });
+
+  on(dom.video, 'pause', () => {
+    dom.toggle.dataset.state = 'paused';
+    dom.element.classList.remove('is-playing');
+    clearTimeout(hideTimer);
+    showControls(true);
+    persistPosition(true);
+  });
+
+  on(dom.video, 'timeupdate', () => {
+    void updateTimeline();
+    persistPosition();
+  });
+
+  on(dom.video, 'progress', () => {
+    const buffered = dom.video.buffered;
+    const duration = Number(dom.video.duration) || 0;
+    if (buffered?.length && duration) {
+      dom.seekBuffer.style.width = `${(buffered.end(buffered.length - 1) / duration) * 100}%`;
+    }
+  });
+
+  on(dom.video, 'ended', () => {
+    persistPosition(true);
+    if (item && settings.resumePlayback) clearResume(item.id);
+    if (queue.index < queue.items.length - 1) {
+      goTo(queue.index + 1);
+    } else {
+      setStatus('Finished', 2200);
+      showControls(true);
+    }
+  });
+
+  on(dom.video, 'error', () => {
+    dom.element.classList.remove('is-loading');
+    const code = dom.video.error?.code;
+    const message =
+      code === 4
+        ? 'This video format is not supported by the device player. Try an MP4 (H.264) copy.'
+        : 'Could not play this video. The file may have moved or be unreadable.';
+    showError(message);
+    showControls(true);
+  });
+
+  on(dom.video, 'waiting', () => {
+    dom.element.classList.add('is-loading');
+  });
+
+  on(dom.video, 'canplay', () => {
+    dom.element.classList.remove('is-loading');
+  });
+
+  // ---------- controls ----------
+
+  on(dom.toggle, 'click', togglePlay);
+  on(dom.skipBack, 'click', () => seekBy(-10));
+  on(dom.skipForward, 'click', () => seekBy(10));
+  on(dom.prev, 'click', prev);
+  on(dom.next, 'click', next);
+  on(dom.back, 'click', () => void closeSelf());
+  on(dom.subtitlesButton, 'click', () => {
+    openSheet();
+    applySubtitleStyle();
+  });
+  on(dom.muteButton, 'click', () => {
+    toggleMute();
+    showControls();
+  });
+  on(dom.speedButton, 'click', openSheet);
+  on(dom.fitButton, 'click', () => {
+    const next = settings.fitMode === 'cover' ? 'contain' : 'cover';
+    settings = patchSettings({ fitMode: next });
+    dom.element.classList.toggle('fit-cover', next === 'cover');
+    setStatus(next === 'cover' ? 'Fill screen' : 'Fit to screen');
+  });
+
+  let landscape = false;
+  on(dom.rotateButton, 'click', async () => {
+    landscape = !landscape;
+    if (landscape) {
+      const locked = await lockOrientation('landscape');
+      landscapeLocked = locked;
+      setStatus(locked ? 'Landscape locked' : 'Rotate your device');
+    } else {
+      await unlockOrientation();
+      landscapeLocked = false;
+      setStatus('Rotation unlocked');
+    }
+    dom.rotateButton.textContent = landscape ? 'Unlock rotation' : 'Lock landscape';
+  });
+
+  on(dom.resumePill, 'click', () => {
+    if (!item) return;
+    dom.video.currentTime = 0;
+    clearResume(item.id);
+    dom.resumePill.hidden = true;
+    setStatus('Starting over');
+    void play();
+  });
+
+  // Re-show controls when the pointer moves over the player (desktop/web).
+  on(dom.element, 'pointermove', (event) => {
+    if (event.pointerType === 'mouse' && !controlsVisible()) showControls();
+  });
+
+  on(document, 'keydown', (event) => {
+    if (!open) return;
+    if (dom.video.contains(event.target)) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+    switch (event.code) {
+      case 'Space':
+        event.preventDefault();
+        togglePlay();
+        break;
+      case 'ArrowLeft':
+        event.preventDefault();
+        seekBy(event.shiftKey ? -60 : -10);
+        break;
+      case 'ArrowRight':
+        event.preventDefault();
+        seekBy(event.shiftKey ? 60 : 10);
+        break;
+      case 'ArrowUp':
+        event.preventDefault();
+        setVolume(lastVolume + 0.05);
+        break;
+      case 'ArrowDown':
+        event.preventDefault();
+        setVolume(lastVolume - 0.05);
+        break;
+      case 'Escape':
+        if (sheetOpen) closeSheet();
+        else void closeSelf();
+        break;
+      case 'KeyM':
+        toggleMute();
+        break;
+      case 'KeyF':
+        dom.fitButton.click();
+        break;
+      default:
+        break;
+    }
+  });
+
+  function setVolume(value) {
+    const next = clamp(Number(value) || 0, 0, 1);
+    lastVolume = next || lastVolume;
+    muted = next === 0;
+    dom.video.volume = next;
+    setStatus(`${Math.round(next * 100)}%`);
+  }
+
+  function toggleMute() {
+    if (muted) {
+      muted = false;
+      dom.video.volume = lastVolume || 1;
+      setStatus('Unmuted');
+    } else {
+      muted = true;
+      dom.video.volume = 0;
+      setStatus('Muted');
+    }
+    updateMuteIcon();
+  }
+
+  on(document, 'visibilitychange', () => {
+    if (document.hidden) {
+      abandonHold();
+      persistPosition(true);
+    }
+  });
+
+  // ---------- lifecycle ----------
+
+  async function open_(nextItem, nextQueue) {
+    if (!nextItem) return;
+    settings = getSettings();
+    queue = nextQueue || { items: [nextItem], index: 0 };
+    if (!queue.items.includes(nextItem)) {
+      queue = { items: [nextItem], index: 0 };
+    } else {
+      queue.index = queue.items.indexOf(nextItem);
+    }
+
+    open = true;
+    dom.view.hidden = false;
+    document.body.classList.add('player-open');
+    dom.element.classList.remove('controls-hidden');
+    dom.element.classList.toggle('fit-cover', settings.fitMode === 'cover');
+    applySubtitleStyle();
+
+    await openItem(nextItem, { autoplay: true, resume: true });
+    showControls();
+  }
+
+  async function closeSelf() {
+    if (!open) return;
+    abandonHold();
+    persistPosition(true);
+    open = false;
+    dom.video.pause();
+    dom.video.removeAttribute('src');
+    try {
+      dom.video.load();
+    } catch {
+      /* ignore */
+    }
+    subtitles.unload();
+    updateSubtitleState();
+    clearTimeout(hideTimer);
+    closeSheet();
+    document.body.classList.remove('player-open');
+    dom.view.hidden = true;
+    if (releaseWakeLock) {
+      void releaseWakeLock();
+      releaseWakeLock = null;
+    }
+    if (landscapeLocked) {
+      await unlockOrientation();
+      landscapeLocked = false;
+      landscape = false;
+      dom.rotateButton.textContent = 'Lock landscape';
+    }
+    dom.error.hidden = true;
+    document.title = 'MyCinema';
+    onRequestClose?.();
+  }
+
+  return {
+    open: open_,
+    close: closeSelf,
+    isOpen() {
+      return open;
+    },
+    isSheetOpen() {
+      return sheetOpen;
+    },
+    closeSheet,
+    currentItem() {
+      return item;
+    }
+  };
+}

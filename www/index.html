@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en" data-app-mode="cinema">
+<head>
+  <meta charset="utf-8">
+  <title>MyCinema</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5">
+  <meta name="theme-color" content="#0a0b0d">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="MyCinema — your local video library, on your phone. Nothing leaves the device.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="MyCinema">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/library.css">
+  <link rel="stylesheet" href="css/player.css">
+</head>
+<body>
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+
+  <!-- ============================ LIBRARY ============================ -->
+  <div class="app" id="libraryView">
+    <header class="topbar" id="topbar">
+      <div class="brand">
+        <span class="brand-mark" data-icon="clapper"></span>
+        <span class="brand-copy">
+          <span class="kicker">MY CINEMA</span>
+          <strong>MyCinema</strong>
+        </span>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-button" id="searchButton" type="button" aria-label="Search videos">
+          <span data-icon="search"></span>
+        </button>
+        <button class="icon-button" id="settingsButton" type="button" aria-label="Settings">
+          <span data-icon="settings"></span>
+        </button>
+      </div>
+    </header>
+
+    <div class="searchbar" id="searchbar" hidden>
+      <label class="search-field">
+        <span data-icon="search"></span>
+        <input id="searchInput" type="search" placeholder="Search videos" autocomplete="off"
+               autocapitalize="none" spellcheck="false" enterkeyhint="search" aria-label="Search videos">
+      </label>
+      <button class="search-cancel" id="searchClose" type="button">Cancel</button>
+    </div>
+
+    <main class="library" id="library">
+      <div class="shelves" id="shelves"></div>
+      <div class="empty" id="empty"></div>
+    </main>
+  </div>
+
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+
+  <!-- ============================ SETTINGS SHEET ============================ -->
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+  <section class="sheet" id="settingsSheet" role="dialog" aria-modal="true" aria-label="Settings" hidden>
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h2>Settings</h2>
+      <button class="icon-button" id="sheetClose" type="button" aria-label="Close settings">
+        <span data-icon="close"></span>
+      </button>
+    </header>
+    <div class="sheet-body" id="sheetBody">
+      <div class="setting-row">
+        <span class="setting-icon" data-icon="folderPlus"></span>
+        <span class="setting-copy">
+          <strong>Video folders</strong>
+          <small>Add or manage library folders</small>
+        </span>
+        <button class="ghost-action" id="addVideos" type="button">
+          <span id="addVideosLabel">Add folder</span>
+        </button>
+      </div>
+
+      <div class="folder-list" id="folderList" hidden></div>
+
+      <div class="setting-row">
+        <span class="setting-icon" data-icon="refresh"></span>
+        <span class="setting-copy">
+          <strong>Refresh library</strong>
+          <small>Rescan added folders</small>
+        </span>
+        <button class="ghost-action" id="refreshLibrary" type="button">Refresh</button>
+      </div>
+
+      <div class="setting-row">
+        <span class="setting-icon" data-icon="playCircle"></span>
+        <span class="setting-copy">
+          <strong>Tap video to play or pause</strong>
+          <small>One tap toggles playback instead of revealing the controls</small>
+        </span>
+        <label class="switch">
+          <input id="tapToggle" type="checkbox" role="switch" aria-label="Tap video to play or pause">
+          <span></span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <span class="setting-icon" data-icon="rotate"></span>
+        <span class="setting-copy">
+          <strong>Continue where I left off</strong>
+          <small>Resume videos from their last position</small>
+        </span>
+        <label class="switch">
+          <input id="resumeToggle" type="checkbox" role="switch" aria-label="Continue where I left off">
+          <span></span>
+        </label>
+      </div>
+
+      <div class="about-card">
+        <div class="about-name">MyCinema Mobile</div>
+        <div class="about-version" id="versionLabel">Version 1.0.0</div>
+        <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ PLAYER ============================ -->
+  <div id="playerView" hidden>
+    <div class="player" id="player">
+      <video id="video" playsinline webkit-playsinline preload="metadata" x-webkit-airplay="allow"></video>
+
+      <div id="stage"></div>
+
+      <div class="scrim scrim-top" aria-hidden="true"></div>
+      <div class="scrim scrim-bottom" aria-hidden="true"></div>
+
+      <div class="subtitle-layer" id="subtitleLayer" aria-live="off"></div>
+
+      <div class="tap-flash left" id="tapFlashLeft" aria-hidden="true">&minus;10s</div>
+      <div class="tap-flash right" id="tapFlashRight" aria-hidden="true">+10s</div>
+
+      <div class="fast-seek" id="fastSeek" aria-hidden="true" hidden>
+        <span class="fast-seek-icon" id="fastSeekIcon"></span>
+        <span class="fast-seek-rate">2&times;</span>
+        <span class="fast-seek-time" id="fastSeekTime">0:00</span>
+      </div>
+
+      <header class="player-top">
+        <button class="icon-button" id="backButton" type="button" aria-label="Back to library">
+          <span data-icon="back"></span>
+        </button>
+        <div class="title-block">
+          <span id="playerKicker">NOW PLAYING</span>
+          <strong id="playerTitle">Video</strong>
+        </div>
+        <button class="icon-button" id="moreButton" type="button" aria-label="Playback settings">
+          <span data-icon="more"></span>
+        </button>
+      </header>
+
+      <div class="transport" id="transport">
+        <button class="transport-button" id="skipBack" type="button" aria-label="Back 10 seconds">
+          <span data-icon="skipBack"></span>
+        </button>
+        <button class="transport-button transport-main" id="togglePlay" type="button"
+                data-state="paused" aria-label="Play or pause">
+          <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 5.27c0-1.7 1.83-2.79 3.33-1.97l12.36 6.72a2.25 2.25 0 0 1 0 3.96L8.33 20.7A2.25 2.25 0 0 1 5 18.73V5.27Z"/></svg>
+          <svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5.75 3C4.78 3 4 3.78 4 4.75v14.5c0 .97.78 1.75 1.75 1.75h3.5c.96 0 1.75-.78 1.75-1.75V4.75C11 3.78 10.2 3 9.25 3h-3.5Zm9 0C13.78 3 13 3.78 13 4.75v14.5c0 .97.78 1.75 1.75 1.75h3.5c.96 0 1.75-.78 1.75-1.75V4.75C20 3.78 19.2 3 18.25 3h-3.5Z"/></svg>
+        </button>
+        <button class="transport-button" id="skipForward" type="button" aria-label="Forward 10 seconds">
+          <span data-icon="skipForward"></span>
+        </button>
+      </div>
+
+      <div class="player-bottom">
+        <div class="timeline-row">
+          <span class="time-label" id="currentTime">0:00</span>
+          <div class="seek" id="seek" role="slider" aria-label="Seek video"
+               aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+            <div class="seek-rail">
+              <div class="seek-buffer" id="seekBuffer"></div>
+              <div class="seek-fill" id="seekFill"></div>
+              <div class="seek-knob" id="seekKnob"></div>
+            </div>
+            <div class="seek-hint" id="seekHint">0:00</div>
+          </div>
+          <span class="time-label duration" id="remainingTime">-0:00</span>
+        </div>
+
+        <div class="control-row">
+          <button class="control-button" id="prevVideo" type="button" aria-label="Previous video">
+            <span data-icon="prevTrack"></span>
+          </button>
+          <button class="control-button" id="subtitlesButton" type="button" aria-label="Subtitles">
+            <span data-icon="subtitles"></span>
+          </button>
+          <button class="control-button" id="speedButton" type="button" aria-label="Playback speed">
+            <span data-icon="speed"></span>
+            <span class="control-badge" id="speedBadge">1&times;</span>
+          </button>
+          <span class="control-spacer"></span>
+          <button class="control-button" id="muteButton" type="button" aria-label="Mute">
+            <span data-icon="volume"></span>
+          </button>
+          <button class="control-button" id="fitButton" type="button" aria-label="Aspect fit">
+            <span data-icon="fit"></span>
+          </button>
+          <button class="control-button" id="nextVideo" type="button" aria-label="Next video">
+            <span data-icon="nextTrack"></span>
+          </button>
+        </div>
+      </div>
+
+      <button class="resume-pill" id="resumePill" type="button" hidden>Start over</button>
+
+      <div class="player-status" id="playerStatus" role="status" aria-live="polite"></div>
+      <div class="player-error" id="playerError" role="alert" hidden></div>
+    </div>
+
+    <!-- playback settings sheet -->
+    <div class="sheet-backdrop" id="playerSheetBackdrop" hidden></div>
+    <section class="sheet" id="playerSheet" role="dialog" aria-modal="true" aria-label="Playback settings" hidden>
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <header class="sheet-header">
+        <h2>Playback</h2>
+        <button class="icon-button" id="playerSheetClose" type="button" aria-label="Close playback settings">
+          <span data-icon="close"></span>
+        </button>
+      </header>
+      <div class="sheet-body">
+        <div class="sheet-grid">
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="speed"></span>
+            <span class="setting-copy"><strong>Speed</strong><small>Playback rate</small></span>
+          </div>
+          <div class="setting-options" id="speedOptions"></div>
+
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="subtitles"></span>
+            <span class="setting-copy">
+              <strong>Subtitles</strong>
+              <small id="subtitleState">None loaded</small>
+            </span>
+            <button class="ghost-action" id="loadSubtitle" type="button">Load file</button>
+          </div>
+          <div class="setting-options" id="subtitlePositionOptions"></div>
+          <div class="setting-options" id="subtitleSizeOptions"></div>
+
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="fit"></span>
+            <span class="setting-copy"><strong>Screen fit</strong><small>Fit keeps the whole frame visible</small></span>
+          </div>
+          <div class="setting-options" id="fitOptions"></div>
+
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="rotate"></span>
+            <span class="setting-copy"><strong>Orientation</strong><small>Lock the player to landscape</small></span>
+            <button class="ghost-action" id="rotateButton" type="button">Lock landscape</button>
+          </div>
+
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="playCircle"></span>
+            <span class="setting-copy">
+              <strong>Continue where I left off</strong>
+              <small>Remember this video's position</small>
+            </span>
+            <label class="switch">
+              <input id="playerResumeToggle" type="checkbox" role="switch" aria-label="Remember playback position">
+              <span></span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- hidden inputs -->
+  <input type="file" id="videoInput" accept="video/*,.mkv,.mp4,.m4v,.webm,.mov,.avi" multiple hidden>
+  <input type="file" id="subtitleInput" accept=".srt,.vtt,.txt,text/vtt,application/x-subrip" hidden>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

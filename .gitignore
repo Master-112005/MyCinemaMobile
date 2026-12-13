@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Generated build output
+build/
+dist/
+.capacitor/
+.gradle/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
+
+# Local Android SDK path (machine specific)
+android/local.properties

@@ -1,0 +1,138 @@
+// Subtitle support.
+//
+// The WebView gives us no access to the subtitle streams muxed inside a
+// container, so MyCinema Mobile renders sidecar subtitles itself: pick an .srt
+// or .vtt file, it is parsed here and drawn into a positioned overlay. That
+// keeps the desktop's "position top/bottom" and "size" settings meaningful.
+
+// Non-capturing hour group: the only captures we want are the two full
+// timestamps that TIMING wraps around this fragment.
+const TIME = String.raw`(?:\d{1,3}:)?\d{1,2}:\d{2}[.,]\d{1,3}`;
+const TIMING = new RegExp(`^\\s*(${TIME})\\s*-->\\s*(${TIME})`, 'm');
+
+function toSeconds(stamp) {
+  const clean = stamp.trim().replace(',', '.');
+  const parts = clean.split(':').map(Number);
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] || 0;
+}
+
+function stripMarkup(text) {
+  return text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?[^>]+>/g, '')
+    .replace(/\{\\[^}]*\}/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
+/**
+ * Parse SRT or WebVTT text into [{ start, end, text }].
+ * Returns an empty array for anything unparseable rather than throwing.
+ */
+export function parseSubtitles(input) {
+  if (!input || typeof input !== 'string') return [];
+  const text = input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  if (!TIMING.test(text)) return [];
+
+  const blocks = text.split(/\n{2,}/);
+  const cues = [];
+
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    const timingIndex = lines.findIndex((line) => TIMING.test(line));
+    if (timingIndex === -1) continue;
+
+    const match = lines[timingIndex].match(TIMING);
+    const start = toSeconds(match[1]);
+    const end = toSeconds(match[2]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+
+    const body = lines
+      .slice(timingIndex + 1)
+      .join('\n')
+      .trim();
+    const cleaned = stripMarkup(body);
+    if (!cleaned) continue;
+
+    cues.push({ start, end, text: cleaned });
+  }
+
+  cues.sort((a, b) => a.start - b.start);
+  return cues;
+}
+
+export class SubtitleTrack {
+  constructor(layer) {
+    this.layer = layer;
+    this.cues = [];
+    this.name = '';
+    this.cursor = 0;
+    this.activeKey = '';
+  }
+
+  get loaded() {
+    return this.cues.length > 0;
+  }
+
+  load(name, cues) {
+    this.name = name || 'Subtitles';
+    this.cues = Array.isArray(cues) ? cues : [];
+    this.cursor = 0;
+    this.activeKey = '';
+    this.clear();
+    return this.loaded;
+  }
+
+  unload() {
+    this.cues = [];
+    this.name = '';
+    this.cursor = 0;
+    this.activeKey = '';
+    this.clear();
+  }
+
+  clear() {
+    if (this.layer) this.layer.replaceChildren();
+  }
+
+  /** Called on every timeupdate / rAF tick. Cheap: no layout while unchanged. */
+  update(time) {
+    if (!this.layer || !this.cues.length) return;
+
+    // Keep the cursor near the playhead, then walk forward/back a little so
+    // seeking in both directions stays correct.
+    if (time < (this.cues[this.cursor]?.start ?? 0) - 4) this.cursor = 0;
+    while (this.cursor < this.cues.length && this.cues[this.cursor].end < time) this.cursor += 1;
+    while (this.cursor > 0 && this.cues[this.cursor - 1].end >= time) this.cursor -= 1;
+
+    const active = [];
+    for (let index = this.cursor; index < this.cues.length; index += 1) {
+      const cue = this.cues[index];
+      if (cue.start > time) break;
+      if (time >= cue.start && time <= cue.end) active.push(cue);
+    }
+
+    const key = active.map((cue) => `${cue.start}:${cue.text}`).join('|');
+    if (key === this.activeKey) return;
+    this.activeKey = key;
+
+    if (!active.length) {
+      this.layer.replaceChildren();
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (const cue of active) {
+      const line = document.createElement('div');
+      line.className = 'subtitle-line';
+      line.textContent = cue.text;
+      fragment.append(line);
+    }
+    this.layer.replaceChildren(fragment);
+  }
+}
