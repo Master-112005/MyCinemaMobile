@@ -66,6 +66,10 @@ export function createPlayerView({ onRequestClose }) {
     speedButton: $('#speedButton'),
     speedBadge: $('#speedBadge'),
     muteButton: $('#muteButton'),
+    volumeGroup: $('#volumeGroup'),
+    volumeSlider: $('#volumeSlider'),
+    volumeValue: $('#volumeValue'),
+    volumeState: $('#volumeState'),
     fitButton: $('#fitButton'),
     rotateQuick: $('#rotateQuick'),
     resumePill: $('#resumePill'),
@@ -106,8 +110,16 @@ export function createPlayerView({ onRequestClose }) {
   let landscapeLocked = false;
   let sheetOpen = false;
   let sheetMode = 'all';
-  let lastVolume = 1;
+  const MAX_VOLUME = 150;
+  let volumeLevel = clamp(Number(settings.volume) || 100, 0, MAX_VOLUME);
+  let lastAudible = volumeLevel || 100;
   let muted = false;
+  // Web Audio is only created when the user asks for more than 100%. Until
+  // then the element's own volume stays in charge, which avoids the autoplay
+  // and routing quirks of an audio graph on Android.
+  let audioGraph = null;
+  let boostGain = null;
+  let audioGraphFailed = false;
   // Incremented on every open/close. Async stream resolution is slow for SAF
   // documents (the file may be copied), so a stale answer must not clobber the
   // video the user opened afterwards.
@@ -268,6 +280,86 @@ export function createPlayerView({ onRequestClose }) {
     if (!dom.muteButton) return;
     dom.muteButton.innerHTML = icon(muted ? 'mute' : 'volume');
     dom.muteButton.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+  }
+
+  // ---------- volume ----------
+
+  function ensureBoostGraph() {
+    if (audioGraph || audioGraphFailed) return audioGraph;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) {
+      audioGraphFailed = true;
+      return null;
+    }
+    try {
+      audioGraph = new Ctx();
+      const source = audioGraph.createMediaElementSource(dom.video);
+      boostGain = audioGraph.createGain();
+      boostGain.gain.value = 1;
+      source.connect(boostGain).connect(audioGraph.destination);
+    } catch {
+      // Some WebViews refuse to route the media element. Staying at normal
+      // loudness is better than silence.
+      audioGraphFailed = true;
+      try {
+        audioGraph?.close();
+      } catch {
+        /* ignore */
+      }
+      audioGraph = null;
+      boostGain = null;
+    }
+    return audioGraph;
+  }
+
+  function applyVolume() {
+    const percent = muted ? 0 : volumeLevel;
+    if (percent > 100) {
+      const graph = ensureBoostGraph();
+      if (graph && boostGain) {
+        if (graph.state === 'suspended') void graph.resume();
+        boostGain.gain.value = percent / 100;
+        dom.video.volume = 1;
+        return;
+      }
+      // No amplification path available: cap at the element's maximum.
+      dom.video.volume = 1;
+      return;
+    }
+    if (boostGain) {
+      boostGain.gain.value = 1;
+      resumeAudioGraph();
+    }
+    dom.video.volume = percent / 100;
+  }
+
+  function updateVolumeUI() {
+    const percent = Math.round(volumeLevel);
+    if (dom.volumeSlider) dom.volumeSlider.value = String(percent);
+    if (dom.volumeValue) dom.volumeValue.textContent = `${percent}%`;
+    if (dom.volumeState) {
+      dom.volumeState.textContent = percent > 100 ? `${percent}% · boosted` : `${percent}%`;
+    }
+    dom.volumeGroup?.classList.toggle('is-boosted', percent > 100);
+  }
+
+  function setVolume(percent, { feedback = false, persist = true } = {}) {
+    volumeLevel = clamp(Math.round(Number(percent) || 0), 0, MAX_VOLUME);
+    if (volumeLevel > 0) {
+      lastAudible = volumeLevel;
+      muted = false;
+    } else {
+      muted = true;
+    }
+    if (persist) settings = patchSettings({ volume: volumeLevel });
+    applyVolume();
+    updateMuteIcon();
+    updateVolumeUI();
+    if (feedback) setStatus(`${volumeLevel}%`);
+  }
+
+  function resumeAudioGraph() {
+    if (audioGraph?.state === 'suspended') void audioGraph.resume();
   }
 
   async function play() {
@@ -719,6 +811,8 @@ export function createPlayerView({ onRequestClose }) {
     dom.subtitleSizeOptions.replaceChildren(
       ...chips(SUB_SIZES, sub.size, (value) => patchSubtitles({ size: value }))
     );
+
+    updateVolumeUI();
   }
 
   const SHEET_TITLES = { all: 'Playback', speed: 'Playback speed', subtitles: 'Subtitles' };
@@ -781,7 +875,7 @@ export function createPlayerView({ onRequestClose }) {
 
   on(dom.video, 'loadedmetadata', () => {
     dom.element.classList.remove('is-loading');
-    dom.video.volume = muted ? 0 : lastVolume;
+    applyVolume();
     const resume = resumeTarget;
     resumeTarget = null;
     if (resume && Number.isFinite(resume.position)) {
@@ -808,6 +902,7 @@ export function createPlayerView({ onRequestClose }) {
     dom.element.classList.add('is-playing');
     scheduleHide();
     requestWakeLock();
+    resumeAudioGraph();
   });
 
   on(dom.video, 'pause', () => {
@@ -882,6 +977,14 @@ export function createPlayerView({ onRequestClose }) {
     toggleMute();
     showControls();
   });
+  on(dom.volumeSlider, 'input', () => {
+    // Dragging must feel immediate, so only the release writes to storage.
+    setVolume(Number(dom.volumeSlider.value), { persist: false });
+    showControls(true);
+  });
+  on(dom.volumeSlider, 'change', () => {
+    settings = patchSettings({ volume: volumeLevel });
+  });
   on(dom.speedButton, 'click', () => openSheet('speed'));
   on(dom.fitButton, 'click', () => {
     const next = settings.fitMode === 'cover' ? 'contain' : 'cover';
@@ -954,11 +1057,11 @@ export function createPlayerView({ onRequestClose }) {
         break;
       case 'ArrowUp':
         event.preventDefault();
-        setVolume(lastVolume + 0.05);
+        setVolume(volumeLevel + 5, { feedback: true });
         break;
       case 'ArrowDown':
         event.preventDefault();
-        setVolume(lastVolume - 0.05);
+        setVolume(volumeLevel - 5, { feedback: true });
         break;
       case 'Escape':
         if (sheetOpen) closeSheet();
@@ -975,25 +1078,18 @@ export function createPlayerView({ onRequestClose }) {
     }
   });
 
-  function setVolume(value) {
-    const next = clamp(Number(value) || 0, 0, 1);
-    lastVolume = next || lastVolume;
-    muted = next === 0;
-    dom.video.volume = next;
-    setStatus(`${Math.round(next * 100)}%`);
-  }
-
   function toggleMute() {
-    if (muted) {
+    if (muted || volumeLevel === 0) {
       muted = false;
-      dom.video.volume = lastVolume || 1;
-      setStatus('Unmuted');
+      if (volumeLevel === 0) volumeLevel = lastAudible || 100;
+      setStatus(`${Math.round(volumeLevel)}%`);
     } else {
       muted = true;
-      dom.video.volume = 0;
       setStatus('Muted');
     }
+    applyVolume();
     updateMuteIcon();
+    updateVolumeUI();
   }
 
   on(document, 'visibilitychange', () => {
@@ -1042,6 +1138,11 @@ export function createPlayerView({ onRequestClose }) {
     dom.element.classList.remove('controls-hidden');
     dom.element.classList.toggle('fit-cover', settings.fitMode === 'cover');
     applySubtitleStyle();
+    volumeLevel = clamp(Number(settings.volume) || 100, 0, MAX_VOLUME);
+    updateVolumeUI();
+    // Setting the element's volume here (inside the opening tap) also lets the
+    // audio graph resume while the page still has fresh gesture activation.
+    applyVolume();
 
     await openItem(nextItem, { autoplay: true, resume: true });
     showControls();

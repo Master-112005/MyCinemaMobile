@@ -44,6 +44,7 @@ const DEFAULT_SETTINGS = {
   tapToToggle: false,
   checkUpdates: true,
   speed: 1,
+  volume: 100,
   fitMode: 'contain',
   subtitleSettings: { position: 'bottom', size: '1' }
 };
