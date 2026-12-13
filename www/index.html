@@ -118,7 +118,7 @@
         <span class="setting-icon" data-icon="download"></span>
         <span class="setting-copy">
           <strong>App updates</strong>
-          <small id="updateStatus">Version 1.1.5</small>
+          <small id="updateStatus">Version 1.1.6</small>
         </span>
         <button class="ghost-action" id="checkUpdates" type="button">Check</button>
       </div>
@@ -137,7 +137,7 @@
 
       <div class="about-card">
         <div class="about-name">MyCinema Mobile</div>
-        <div class="about-version" id="versionLabel">Version 1.1.5</div>
+        <div class="about-version" id="versionLabel">Version 1.1.6</div>
         <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
       </div>
     </div>
@@ -206,6 +206,14 @@
           <span id="playerKicker">NOW PLAYING</span>
           <strong id="playerTitle">Video</strong>
         </div>
+        <div class="top-volume" id="topVolume">
+          <button class="volume-mute" id="muteButton" type="button" aria-label="Mute">
+            <span data-icon="volume"></span>
+          </button>
+          <input id="volumeSlider" type="range" min="0" max="100" step="5" value="100"
+                 aria-label="Volume">
+          <output id="volumeValue" for="volumeSlider">100%</output>
+        </div>
         <button class="icon-button" id="moreButton" type="button" aria-label="All playback settings">
           <span data-icon="more"></span>
         </button>
@@ -258,9 +266,6 @@
             <span class="control-badge" id="speedBadge">1&times;</span>
           </button>
           <span class="control-spacer"></span>
-          <button class="control-button" id="muteButton" type="button" aria-label="Mute">
-            <span data-icon="volume"></span>
-          </button>
           <button class="control-button" id="fitButton" type="button" aria-label="Aspect fit">
             <span data-icon="fit"></span>
           </button>
@@ -292,17 +297,16 @@
             <div class="setting-row">
               <span class="setting-icon" data-icon="volume"></span>
               <span class="setting-copy">
-                <strong>Volume</strong>
-                <small id="volumeState">100%</small>
+                <strong>Volume above 100%</strong>
+                <small>Boost up to 150% &mdash; may distort audio</small>
               </span>
-              <output class="setting-value" id="volumeValue" for="volumeSlider">100%</output>
+              <label class="switch">
+                <input id="volumeBoostToggle" type="checkbox" role="switch"
+                       aria-label="Allow volume above 100 percent">
+                <span></span>
+              </label>
             </div>
-            <div class="setting-options volume-options">
-              <input class="volume-slider" id="volumeSlider" type="range" min="0" max="150" step="5"
-                     value="100" aria-label="Volume, up to 150 percent">
-              <div class="volume-scale" aria-hidden="true"><span>0%</span><span>100%</span><span>150%</span></div>
-            </div>
-            <p class="setting-hint">Above 100% boosts loudness and may distort audio.</p>
+            <p class="setting-hint" id="volumeState">Volume 100% &middot; boost off</p>
           </div>
 
           <div class="setting-group" data-section="speed">

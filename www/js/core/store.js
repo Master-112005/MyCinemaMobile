@@ -45,6 +45,7 @@ const DEFAULT_SETTINGS = {
   checkUpdates: true,
   speed: 1,
   volume: 100,
+  volumeBoost: false,
   fitMode: 'contain',
   subtitleSettings: { position: 'bottom', size: '1' }
 };

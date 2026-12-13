@@ -166,7 +166,7 @@ app.
 
 Builds published before 1.1.1 were debug-signed on ephemeral CI runners, so
 Android cannot install a current release over them. Uninstall the old MyCinema
-once, install the current APK (1.1.5) manually, and from then on **Install
+once, install the current APK (1.1.6) manually, and from then on **Install
 update** works in place.
 
 **Keep the key.** Android will only install an update over an app signed with the

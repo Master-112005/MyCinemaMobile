@@ -66,10 +66,12 @@ export function createPlayerView({ onRequestClose }) {
     speedButton: $('#speedButton'),
     speedBadge: $('#speedBadge'),
     muteButton: $('#muteButton'),
+    topVolume: $('#topVolume'),
     volumeGroup: $('#volumeGroup'),
     volumeSlider: $('#volumeSlider'),
     volumeValue: $('#volumeValue'),
     volumeState: $('#volumeState'),
+    volumeBoostToggle: $('#volumeBoostToggle'),
     fitButton: $('#fitButton'),
     rotateQuick: $('#rotateQuick'),
     resumePill: $('#resumePill'),
@@ -111,6 +113,7 @@ export function createPlayerView({ onRequestClose }) {
   let sheetOpen = false;
   let sheetMode = 'all';
   const MAX_VOLUME = 150;
+  const BASE_VOLUME = 100;
   let volumeLevel = clamp(Number(settings.volume) || 100, 0, MAX_VOLUME);
   let lastAudible = volumeLevel || 100;
   let muted = false;
@@ -284,6 +287,16 @@ export function createPlayerView({ onRequestClose }) {
 
   // ---------- volume ----------
 
+  function boostEnabled() {
+    return settings.volumeBoost === true;
+  }
+
+  function maxVolume() {
+    // The slider mirrors the desktop player: it only reaches past 100% while
+    // the "Volume above 100%" switch is on.
+    return boostEnabled() ? MAX_VOLUME : BASE_VOLUME;
+  }
+
   function ensureBoostGraph() {
     if (audioGraph || audioGraphFailed) return audioGraph;
     const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -335,16 +348,21 @@ export function createPlayerView({ onRequestClose }) {
 
   function updateVolumeUI() {
     const percent = Math.round(volumeLevel);
-    if (dom.volumeSlider) dom.volumeSlider.value = String(percent);
-    if (dom.volumeValue) dom.volumeValue.textContent = `${percent}%`;
-    if (dom.volumeState) {
-      dom.volumeState.textContent = percent > 100 ? `${percent}% · boosted` : `${percent}%`;
+    if (dom.volumeSlider) {
+      dom.volumeSlider.max = String(maxVolume());
+      dom.volumeSlider.value = String(percent);
     }
-    dom.volumeGroup?.classList.toggle('is-boosted', percent > 100);
+    if (dom.volumeValue) dom.volumeValue.textContent = `${percent}%`;
+    if (dom.volumeBoostToggle) dom.volumeBoostToggle.checked = boostEnabled();
+    if (dom.volumeState) {
+      const mode = percent > 100 ? 'boosted' : boostEnabled() ? 'boost on' : 'boost off';
+      dom.volumeState.textContent = `Volume ${percent}% · ${mode}`;
+    }
+    dom.topVolume?.classList.toggle('is-boosted', percent > 100);
   }
 
   function setVolume(percent, { feedback = false, persist = true } = {}) {
-    volumeLevel = clamp(Math.round(Number(percent) || 0), 0, MAX_VOLUME);
+    volumeLevel = clamp(Math.round(Number(percent) || 0), 0, maxVolume());
     if (volumeLevel > 0) {
       lastAudible = volumeLevel;
       muted = false;
@@ -356,6 +374,19 @@ export function createPlayerView({ onRequestClose }) {
     updateMuteIcon();
     updateVolumeUI();
     if (feedback) setStatus(`${volumeLevel}%`);
+  }
+
+  // The switch in the sheet only decides whether the top-right slider may go
+  // past 100%. Turning it off pulls the level back to normal loudness.
+  function setVolumeBoost(enabled) {
+    settings = patchSettings({ volumeBoost: enabled });
+    if (!enabled && volumeLevel > BASE_VOLUME) {
+      volumeLevel = BASE_VOLUME;
+      lastAudible = BASE_VOLUME;
+      settings = patchSettings({ volume: volumeLevel });
+    }
+    applyVolume();
+    updateVolumeUI();
   }
 
   function resumeAudioGraph() {
@@ -985,6 +1016,11 @@ export function createPlayerView({ onRequestClose }) {
   on(dom.volumeSlider, 'change', () => {
     settings = patchSettings({ volume: volumeLevel });
   });
+  on(dom.volumeBoostToggle, 'change', () => {
+    const enabled = dom.volumeBoostToggle.checked;
+    setVolumeBoost(enabled);
+    setStatus(enabled ? 'Boost up to 150%' : 'Volume capped at 100%');
+  });
   on(dom.speedButton, 'click', () => openSheet('speed'));
   on(dom.fitButton, 'click', () => {
     const next = settings.fitMode === 'cover' ? 'contain' : 'cover';
@@ -1138,7 +1174,8 @@ export function createPlayerView({ onRequestClose }) {
     dom.element.classList.remove('controls-hidden');
     dom.element.classList.toggle('fit-cover', settings.fitMode === 'cover');
     applySubtitleStyle();
-    volumeLevel = clamp(Number(settings.volume) || 100, 0, MAX_VOLUME);
+    volumeLevel = clamp(Number(settings.volume) || 100, 0, maxVolume());
+    if (volumeLevel !== Number(settings.volume)) settings = patchSettings({ volume: volumeLevel });
     updateVolumeUI();
     // Setting the element's volume here (inside the opening tap) also lets the
     // audio graph resume while the page still has fresh gesture activation.

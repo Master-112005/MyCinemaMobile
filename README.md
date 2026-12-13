@@ -115,7 +115,7 @@ lost, no future APK can update an installed copy.
 
 Builds released before 1.1.1 were debug-signed with a key that no longer exists,
 so they cannot install a current release over themselves. Install the current
-APK (1.1.5) once by hand; uninstall the old MyCinema first if Android says *App
+APK (1.1.6) once by hand; uninstall the old MyCinema first if Android says *App
 not installed*. Every release after that updates in place and keeps its data.
 
 ## Updates
@@ -209,7 +209,7 @@ All state is on the device in `localStorage`, namespaced `mycinema.*`:
 
 | Key | Contents |
 | --- | --- |
-| `mycinema.settings` | tap-to-toggle, update checks, fit mode, volume (up to 150%), subtitle position/size |
+| `mycinema.settings` | tap-to-toggle, update checks, fit mode, volume and the 150% boost switch, subtitle position/size |
 | `mycinema.resume` | `{ [itemId]: { position, duration, updatedAt } }`, capped at 400; always on |
 | `mycinema.folders` | folder descriptors added in native mode |
 | `mycinema.scroll` | last library scroll offset |
@@ -227,9 +227,10 @@ a poster is generated once per video.
 The player is a rebuild of the desktop `CinemaPlayer` control layer for touch:
 auto-hiding chrome (3.2 s), a scrubbable timeline with buffer/fill/knob, ±10 s
 transport, double-tap zones, next/previous inside the current shelf, playback
-rate (0.5×–2×), volume up to 150% (Web Audio boost above 100%), fit/fill,
-orientation lock, wake lock, sidecar subtitles and a resume pill that jumps back
-to the start.
+rate (0.5×–2×), a top-right volume bar with a mute tap and a "Volume above
+100%" switch that unlocks a Web Audio boost up to 150%, fit/fill, orientation
+lock, wake lock, sidecar subtitles and a resume pill that jumps back to the
+start.
 
 On Android, `content://` URIs are not playable in a WebView, so the plugin
 resolves an item to a file path served through Capacitor's local server
