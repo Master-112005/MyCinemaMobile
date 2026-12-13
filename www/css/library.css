@@ -622,6 +622,13 @@
   transform: translate(-50%, 0);
 }
 
+/* The library status line belongs to the library; keep it out of the player
+   so an old "Added 1 video." message can never sit on top of the controls. */
+body.player-open .status {
+  opacity: 0 !important;
+  visibility: hidden;
+}
+
 /* ---------- settings bottom sheet ---------- */
 
 .sheet-backdrop {

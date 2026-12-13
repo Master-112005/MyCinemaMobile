@@ -115,7 +115,7 @@ lost, no future APK can update an installed copy.
 
 Builds released before 1.1.1 were debug-signed with a key that no longer exists,
 so they cannot install a current release over themselves. Install the current
-APK (1.1.2) once by hand; uninstall the old MyCinema first if Android says *App
+APK (1.1.3) once by hand; uninstall the old MyCinema first if Android says *App
 not installed*. Every release after that updates in place and keeps its data.
 
 ## Updates
@@ -209,8 +209,8 @@ All state is on the device in `localStorage`, namespaced `mycinema.*`:
 
 | Key | Contents |
 | --- | --- |
-| `mycinema.settings` | tap-to-toggle, resume, update checks, fit mode, subtitle position/size |
-| `mycinema.resume` | `{ [itemId]: { position, duration, updatedAt } }`, capped at 400 |
+| `mycinema.settings` | tap-to-toggle, update checks, fit mode, subtitle position/size |
+| `mycinema.resume` | `{ [itemId]: { position, duration, updatedAt } }`, capped at 400; always on |
 | `mycinema.folders` | folder descriptors added in native mode |
 | `mycinema.scroll` | last library scroll offset |
 | `mycinema.update` | last update-check result and timestamp |

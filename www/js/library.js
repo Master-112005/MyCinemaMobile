@@ -39,7 +39,6 @@ export function createLibraryView({ onPlay }) {
     addVideosLabel: $('#addVideosLabel'),
     refresh: $('#refreshLibrary'),
     tapToggle: $('#tapToggle'),
-    resumeToggle: $('#resumeToggle'),
     folderList: $('#folderList'),
     videoInput: $('#videoInput'),
     version: $('#versionLabel'),
@@ -451,7 +450,6 @@ export function createLibraryView({ onPlay }) {
 
   function syncSettingsControls() {
     dom.tapToggle.checked = Boolean(settings.tapToToggle);
-    dom.resumeToggle.checked = Boolean(settings.resumePlayback);
     dom.autoUpdateToggle.checked = settings.checkUpdates !== false;
     const native = isNativeSource();
     dom.addVideosLabel.textContent = native ? 'Add folder' : 'Choose videos';
@@ -792,10 +790,6 @@ export function createLibraryView({ onPlay }) {
   on(dom.tapToggle, 'change', () => {
     settings = patchSettings({ tapToToggle: dom.tapToggle.checked });
     status(settings.tapToToggle ? 'Tap video to play or pause.' : 'Tap video to show controls.', 2000);
-  });
-  on(dom.resumeToggle, 'change', () => {
-    settings = patchSettings({ resumePlayback: dom.resumeToggle.checked });
-    status(settings.resumePlayback ? 'Playback position remembered.' : 'Resume turned off.', 2000);
   });
 
   on(dom.updateBarAction, 'click', openUpdateSheet);

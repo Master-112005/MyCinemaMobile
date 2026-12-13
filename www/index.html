@@ -112,22 +112,10 @@
       </div>
 
       <div class="setting-row">
-        <span class="setting-icon" data-icon="rotate"></span>
-        <span class="setting-copy">
-          <strong>Continue where I left off</strong>
-          <small>Resume videos from their last position</small>
-        </span>
-        <label class="switch">
-          <input id="resumeToggle" type="checkbox" role="switch" aria-label="Continue where I left off">
-          <span></span>
-        </label>
-      </div>
-
-      <div class="setting-row">
         <span class="setting-icon" data-icon="download"></span>
         <span class="setting-copy">
           <strong>App updates</strong>
-          <small id="updateStatus">Version 1.1.2</small>
+          <small id="updateStatus">Version 1.1.3</small>
         </span>
         <button class="ghost-action" id="checkUpdates" type="button">Check</button>
       </div>
@@ -146,7 +134,7 @@
 
       <div class="about-card">
         <div class="about-name">MyCinema Mobile</div>
-        <div class="about-version" id="versionLabel">Version 1.1.2</div>
+        <div class="about-version" id="versionLabel">Version 1.1.3</div>
         <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
       </div>
     </div>
@@ -215,9 +203,6 @@
           <span id="playerKicker">NOW PLAYING</span>
           <strong id="playerTitle">Video</strong>
         </div>
-        <button class="icon-button" id="rotateQuick" type="button" aria-label="Lock landscape">
-          <span data-icon="rotate"></span>
-        </button>
         <button class="icon-button" id="moreButton" type="button" aria-label="All playback settings">
           <span data-icon="more"></span>
         </button>
@@ -266,6 +251,9 @@
           <span class="control-spacer"></span>
           <button class="control-button" id="muteButton" type="button" aria-label="Mute">
             <span data-icon="volume"></span>
+          </button>
+          <button class="control-button" id="rotateQuick" type="button" aria-label="Lock landscape">
+            <span data-icon="rotate"></span>
           </button>
           <button class="control-button" id="fitButton" type="button" aria-label="Aspect fit">
             <span data-icon="fit"></span>
@@ -321,28 +309,6 @@
               <span class="setting-copy"><strong>Screen fit</strong><small>Fit keeps the whole frame visible</small></span>
             </div>
             <div class="setting-options" id="fitOptions"></div>
-          </div>
-
-          <div class="setting-group" data-section="orientation">
-            <div class="setting-row">
-              <span class="setting-icon" data-icon="rotate"></span>
-              <span class="setting-copy"><strong>Orientation</strong><small>Lock the player to landscape</small></span>
-              <button class="ghost-action" id="rotateButton" type="button">Lock landscape</button>
-            </div>
-          </div>
-
-          <div class="setting-group" data-section="resume">
-            <div class="setting-row">
-              <span class="setting-icon" data-icon="playCircle"></span>
-              <span class="setting-copy">
-                <strong>Continue where I left off</strong>
-                <small>Remember this video's position</small>
-              </span>
-              <label class="switch">
-                <input id="playerResumeToggle" type="checkbox" role="switch" aria-label="Remember playback position">
-                <span></span>
-              </label>
-            </div>
           </div>
         </div>
       </div>

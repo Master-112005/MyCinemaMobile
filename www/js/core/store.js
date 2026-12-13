@@ -42,7 +42,6 @@ export const store = {
 
 const DEFAULT_SETTINGS = {
   tapToToggle: false,
-  resumePlayback: true,
   checkUpdates: true,
   speed: 1,
   fitMode: 'contain',

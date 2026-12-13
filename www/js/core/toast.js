@@ -9,6 +9,8 @@ export function bindStatus(element) {
 
 export function status(message, hold = 2600) {
   if (!node || !message) return;
+  // Library messages must never appear as stray "logs" over full-screen video.
+  if (document.body.classList.contains('player-open')) return;
   clearTimeout(hideTimer);
   node.textContent = message;
   node.classList.add('is-visible');
@@ -17,6 +19,7 @@ export function status(message, hold = 2600) {
 
 export function statusNow(message) {
   if (!node) return;
+  if (document.body.classList.contains('player-open')) return;
   clearTimeout(hideTimer);
   node.textContent = message;
   node.classList.add('is-visible');

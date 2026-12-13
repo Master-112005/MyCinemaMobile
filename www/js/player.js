@@ -14,10 +14,11 @@ import {
   patchSettings,
   saveResume
 } from './core/store.js';
-import { haptic, keepAwake, lockOrientation, unlockOrientation } from './core/platform.js';
+import { haptic, keepAwake, lockOrientation, setStatusBarHidden, unlockOrientation } from './core/platform.js';
 import { parseSubtitles, SubtitleTrack } from './media/subtitles.js';
 import { getPoster } from './media/poster.js';
 import { mediaSource } from './media/index.js';
+import { clearStatus } from './core/toast.js';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const SUB_POSITIONS = [
@@ -70,7 +71,6 @@ export function createPlayerView({ onRequestClose }) {
     speedBadge: $('#speedBadge'),
     muteButton: $('#muteButton'),
     fitButton: $('#fitButton'),
-    rotateButton: $('#rotateButton'),
     rotateQuick: $('#rotateQuick'),
     resumePill: $('#resumePill'),
     status: $('#playerStatus'),
@@ -91,8 +91,7 @@ export function createPlayerView({ onRequestClose }) {
     fitOptions: $('#fitOptions'),
     subtitleState: $('#subtitleState'),
     loadSubtitle: $('#loadSubtitle'),
-    subtitleInput: $('#subtitleInput'),
-    resumeToggle: $('#playerResumeToggle')
+    subtitleInput: $('#subtitleInput')
   };
 
   const subtitles = new SubtitleTrack(dom.subtitleLayer);
@@ -171,7 +170,7 @@ export function createPlayerView({ onRequestClose }) {
   // ---------- resume ----------
 
   function persistPosition(force = false) {
-    if (!item || !settings.resumePlayback) return;
+    if (!item) return;
     const now = Date.now();
     if (!force && now - lastSave < SAVE_INTERVAL) return;
     lastSave = now;
@@ -232,7 +231,7 @@ export function createPlayerView({ onRequestClose }) {
       }
     });
 
-    if (resume && settings.resumePlayback) {
+    if (resume) {
       const saved = getResume(item.id);
       if (saved) resumeTarget = saved;
     }
@@ -445,7 +444,7 @@ export function createPlayerView({ onRequestClose }) {
     dom.status.classList.remove('is-visible');
     dom.fastSeek.hidden = false;
     dom.fastSeek.dataset.dir = hold.direction < 0 ? 'back' : 'forward';
-    dom.fastSeekIcon.innerHTML = icon(hold.direction < 0 ? 'skipBack' : 'skipForward');
+    dom.fastSeekIcon.innerHTML = icon(hold.direction < 0 ? 'rewind' : 'fastForward');
     paintHoldTime(current);
     haptic('medium');
 
@@ -732,8 +731,6 @@ export function createPlayerView({ onRequestClose }) {
         dom.element.classList.toggle('fit-cover', value === 'cover');
       })
     );
-
-    dom.resumeToggle.checked = Boolean(settings.resumePlayback);
   }
 
   const SHEET_TITLES = { all: 'Playback', speed: 'Playback speed', subtitles: 'Subtitles' };
@@ -791,10 +788,6 @@ export function createPlayerView({ onRequestClose }) {
     dom.subtitleInput.value = '';
     dom.subtitleInput.click();
   });
-  on(dom.resumeToggle, 'change', () => {
-    settings = patchSettings({ resumePlayback: dom.resumeToggle.checked });
-    setStatus(settings.resumePlayback ? 'Position remembered' : 'Resume off');
-  });
 
   // ---------- media events ----------
 
@@ -806,9 +799,9 @@ export function createPlayerView({ onRequestClose }) {
     if (resume && Number.isFinite(resume.position)) {
       const target = clamp(resume.position, 0, Math.max(0, dom.video.duration - 1));
       dom.video.currentTime = target;
+      // The "Start over" pill is the visible cue; no extra status line here.
       dom.resumePill.hidden = false;
       dom.resumePill.textContent = 'Start over';
-      setStatus(`Resumed from ${timeText(target)}`, 2600);
     }
     updateTimeline();
   });
@@ -853,7 +846,7 @@ export function createPlayerView({ onRequestClose }) {
   on(dom.video, 'ended', () => {
     if (hold?.active) endHold({ resume: false });
     persistPosition(true);
-    if (item && settings.resumePlayback) clearResume(item.id);
+    if (item) clearResume(item.id);
     if (queue.index < queue.items.length - 1) {
       goTo(queue.index + 1);
     } else {
@@ -912,14 +905,12 @@ export function createPlayerView({ onRequestClose }) {
   let landscape = false;
 
   function syncOrientationButtons() {
-    dom.rotateButton.textContent = landscape ? 'Unlock rotation' : 'Lock landscape';
-    if (dom.rotateQuick) {
-      dom.rotateQuick.classList.toggle('is-active', landscape);
-      dom.rotateQuick.setAttribute(
-        'aria-label',
-        landscape ? 'Unlock rotation' : 'Lock landscape'
-      );
-    }
+    if (!dom.rotateQuick) return;
+    dom.rotateQuick.classList.toggle('is-active', landscape);
+    dom.rotateQuick.setAttribute(
+      'aria-label',
+      landscape ? 'Unlock rotation' : 'Lock landscape'
+    );
   }
 
   async function toggleOrientation() {
@@ -927,16 +918,18 @@ export function createPlayerView({ onRequestClose }) {
     if (landscape) {
       const locked = await lockOrientation('landscape');
       landscapeLocked = locked;
-      setStatus(locked ? 'Landscape locked' : 'Rotate your device');
+      // The icon's active state is the confirmation; only explain the rare
+      // case where the device refuses to lock.
+      if (!locked) setStatus('Rotate your device');
     } else {
       await unlockOrientation();
       landscapeLocked = false;
-      setStatus('Rotation unlocked');
     }
+    // Rotating can make Android reveal the status bar again.
+    if (open) void setStatusBarHidden(true);
     syncOrientationButtons();
   }
 
-  on(dom.rotateButton, 'click', () => void toggleOrientation());
   on(dom.rotateQuick, 'click', () => {
     showControls();
     void toggleOrientation();
@@ -1023,8 +1016,20 @@ export function createPlayerView({ onRequestClose }) {
     if (document.hidden) {
       abandonHold();
       persistPosition(true);
+    } else if (open) {
+      // Coming back from the home screen or the installer: restore immersive
+      // playback instead of leaving the clock and battery icons on top.
+      void setStatusBarHidden(true);
     }
   });
+
+  // Rotating or resizing can make Android reveal the status bar again, so the
+  // player re-applies immersive mode whenever the viewport changes.
+  const rehideStatusBar = () => {
+    if (open) void setStatusBarHidden(true);
+  };
+  on(window, 'resize', rehideStatusBar);
+  on(window, 'orientationchange', rehideStatusBar);
 
   // ---------- lifecycle ----------
 
@@ -1041,6 +1046,15 @@ export function createPlayerView({ onRequestClose }) {
     open = true;
     dom.view.hidden = false;
     document.body.classList.add('player-open');
+    // Drop any library toast ("Added 1 video.") so it cannot float over the
+    // player controls like a stray log line.
+    clearStatus();
+    void setStatusBarHidden(true);
+    // Android sometimes re-shows the clock/battery while the player view is
+    // animating in, so re-apply immersive mode once the layout settles.
+    setTimeout(() => {
+      if (open) void setStatusBarHidden(true);
+    }, 400);
     dom.element.classList.remove('controls-hidden');
     dom.element.classList.toggle('fit-cover', settings.fitMode === 'cover');
     applySubtitleStyle();
@@ -1070,6 +1084,7 @@ export function createPlayerView({ onRequestClose }) {
     closeSheet();
     document.body.classList.remove('player-open');
     dom.view.hidden = true;
+    void setStatusBarHidden(false);
     if (releaseWakeLock) {
       void releaseWakeLock();
       releaseWakeLock = null;

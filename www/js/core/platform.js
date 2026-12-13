@@ -98,6 +98,20 @@ export async function applyStatusBar() {
 }
 
 /**
+ * Hide the Android/iOS status bar (clock, battery, network icons) while the
+ * player is full screen, then bring it back for the library.
+ */
+export async function setStatusBarHidden(hidden) {
+  const statusBar = plugin('StatusBar');
+  if (!statusBar) return;
+  try {
+    await (hidden ? statusBar.hide() : statusBar.show());
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
  * Turn a native file path into something the WebView can load.
  *
  * In the Capacitor shell this is `https://localhost/_capacitor_file_/...`,
