@@ -90,11 +90,7 @@ class MyCinemaMediaPlugin : Plugin() {
     }
 
     private val updateCache: File by lazy {
-        File(context.cacheDir, "mycinema-updates").apply {
-            mkdirs()
-            // A leftover APK from an earlier attempt only wastes space.
-            listFiles()?.forEach { it.delete() }
-        }
+        File(context.cacheDir, "mycinema-updates").apply { mkdirs() }
     }
 
     // ---------------------------------------------------------------- permissions
@@ -152,9 +148,12 @@ class MyCinemaMediaPlugin : Plugin() {
                     }
                     queryMediaStore(videos)
                 } else {
+                    // Share the seen set across trees: adding a folder that is
+                    // nested inside another would otherwise list its videos twice.
+                    val seen = HashSet<String>()
                     for (id in folderIds) {
                         val uri = runCatching { Uri.parse(id) }.getOrNull() ?: continue
-                        scanTree(uri, videos)
+                        scanTree(uri, videos, seen)
                     }
                 }
                 call.resolve(JSObject().put("videos", videos))
@@ -219,10 +218,9 @@ class MyCinemaMediaPlugin : Plugin() {
             }
     }
 
-    private fun scanTree(treeUri: Uri, out: JSArray) {
+    private fun scanTree(treeUri: Uri, out: JSArray, seen: MutableSet<String>) {
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return
         val folderName = root.name ?: "Folder"
-        val seen = HashSet<String>()
         walk(root, treeUri.toString(), folderName, out, seen, 0)
     }
 
@@ -468,8 +466,13 @@ class MyCinemaMediaPlugin : Plugin() {
             .substringAfterLast('.', "")
             .takeIf { it.length in 1..5 && it.all { char -> char.isLetterOrDigit() } }
             ?: "mp4"
-        val name = "v_" + Integer.toHexString(id.hashCode()) + "." + extension
-        return File(streamCache, name)
+        // hashCode() can collide; a truncated SHA-256 of the stable item URI is
+        // effectively unique, so two videos can never share a cache file.
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(id.toByteArray())
+            .take(8)
+            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+        return File(streamCache, "v_$digest.$extension")
     }
 
     /** MediaStore thumbnail as a JPEG data URL. Falls back to the web layer. */
@@ -552,6 +555,11 @@ class MyCinemaMediaPlugin : Plugin() {
         background {
             val target = File(updateCache, fileName)
             try {
+                // Remove older downloads, but never the APK the system installer
+                // may still be streaming.
+                updateCache.listFiles()?.forEach { stale ->
+                    if (stale.name != target.name) stale.delete()
+                }
                 downloadFile(urlString, target) { percent -> emitUpdateProgress(percent) }
                 verifyUpdate(target)
                 emitUpdateProgress(100)
@@ -591,6 +599,13 @@ class MyCinemaMediaPlugin : Plugin() {
         val installed = manager.getPackageInfo(context.packageName, flags)
         val archive = manager.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: throw UpdateBlockedException("invalid", "the download is not a valid APK")
+
+        if (archive.packageName != context.packageName) {
+            throw UpdateBlockedException(
+                "package",
+                "the downloaded file belongs to a different app, not MyCinema"
+            )
+        }
 
         if (versionCodeOf(archive) < versionCodeOf(installed)) {
             throw UpdateBlockedException("downgrade", "the downloaded build is older than the installed app")

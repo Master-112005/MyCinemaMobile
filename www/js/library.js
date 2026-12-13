@@ -107,7 +107,10 @@ export function createLibraryView({ onPlay }) {
   async function loadPoster(img, id) {
     const source = mediaSource();
     const item = items.find((entry) => entry.id === id);
-    const url = img.dataset.url || (item ? source?.streamUrl?.(item) || item.url || '' : '');
+    // `dataset.url` is empty for native items: their playable URL is a
+    // `content://` URI (or requires a full copy), which an <img> cannot decode.
+    // Native posters come from `thumbnailFor` instead.
+    const url = img.dataset.url || '';
     const dataUrl = await getPoster(id, {
       url,
       thumb: item && source?.thumbnailFor ? () => source.thumbnailFor(item) : null
@@ -191,7 +194,10 @@ export function createLibraryView({ onPlay }) {
     }
 
     if (resume) {
-      const percent = Math.max(2, Math.min(100, (resume.position / resume.duration) * 100));
+      const percent =
+        resume.duration > 0
+          ? Math.max(2, Math.min(100, (resume.position / resume.duration) * 100))
+          : 0;
       const bar = el('div', { class: 'card-progress' }, el('span', { style: { width: `${percent}%` } }));
       card.append(bar);
       meta.querySelector('small').textContent = `${timeText(Math.max(0, resume.duration - resume.position))} left`;
@@ -320,6 +326,11 @@ export function createLibraryView({ onPlay }) {
   function render() {
     const list = visibleItems();
     const query = normalisedQuery();
+
+    // The cards from the previous render are about to be detached. Stop
+    // observing them first: an IntersectionObserver otherwise keeps every
+    // replaced <img> alive, so a few searches on a large library leak memory.
+    observer?.disconnect();
 
     // Build the whole library off-DOM, then swap it in with one paint. Appending
     // shelf by shelf forces a layout for every shelf on large libraries.
@@ -591,7 +602,9 @@ export function createLibraryView({ onPlay }) {
     const finish = () => {
       if (updateSheetOpen) return;
       dom.updateSheet.hidden = true;
-      dom.backdrop.hidden = true;
+      // The settings sheet shares this backdrop; do not pull it out from under
+      // a sheet the user opened during the 300 ms close animation.
+      if (!sheetOpen) dom.backdrop.hidden = true;
     };
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
     else setTimeout(finish, 300);
@@ -708,7 +721,7 @@ export function createLibraryView({ onPlay }) {
     const finish = () => {
       if (sheetOpen) return;
       dom.sheet.hidden = true;
-      dom.backdrop.hidden = true;
+      if (!updateSheetOpen) dom.backdrop.hidden = true;
     };
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
     else setTimeout(finish, 300);

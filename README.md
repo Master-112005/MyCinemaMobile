@@ -114,9 +114,9 @@ the four CI secrets were created from it. Back that folder up: if the key is
 lost, no future APK can update an installed copy.
 
 Builds released before 1.1.1 were debug-signed with a key that no longer exists,
-so they cannot install 1.1.1 over themselves. Install 1.1.1 once by hand
-(uninstall the old MyCinema first if Android says *App not installed*). Every
-release after that updates in place and keeps its data.
+so they cannot install a current release over themselves. Install the current
+APK (1.1.2) once by hand; uninstall the old MyCinema first if Android says *App
+not installed*. Every release after that updates in place and keeps its data.
 
 ## Updates
 

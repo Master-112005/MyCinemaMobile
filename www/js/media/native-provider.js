@@ -103,7 +103,6 @@ export class NativeProvider {
     if (Array.isArray(result?.folders)) {
       this.#folders = result.folders;
       setFolders(this.#folders);
-      await this.list();
     }
     return this.#folders;
   }
@@ -118,7 +117,6 @@ export class NativeProvider {
     }
     this.#folders = this.#folders.filter((folder) => (folder.id ?? folder.uri ?? folder.path) !== folderId);
     setFolders(this.#folders);
-    await this.list();
     return this.#folders;
   }
 
@@ -169,7 +167,11 @@ export class NativeProvider {
   }
 
   posterUrl(item) {
-    return item?.thumbUrl || item?.streamUrl || '';
+    // Only a real thumbnail URL is usable in an <img>. `streamUrl` for native
+    // items is a `content://` URI (or an unresolved stream), which the WebView
+    // cannot render; returning it made every missing thumbnail fall back to a
+    // doomed video decode. `thumbnailFor` handles the native path instead.
+    return item?.thumbUrl || '';
   }
 
   release() {

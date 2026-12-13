@@ -58,12 +58,18 @@ export class FileProvider {
     );
     if (!files.length) return [];
 
-    const added = files.map((file) => {
+    const added = [];
+    const seen = new Set(this.#items.map((item) => item.id));
+    for (const file of files) {
+      const id = itemId(file.name, file.size, file.lastModified);
+      // Re-importing a file should not leak a second object URL for it.
+      if (seen.has(id)) continue;
+      seen.add(id);
       const url = URL.createObjectURL(file);
       this.#urls.push(url);
       this.#counter += 1;
-      return {
-        id: itemId(file.name, file.size, file.lastModified),
+      added.push({
+        id,
         title: baseName(file.name),
         filename: file.name,
         folder: 'Imported',
@@ -76,14 +82,13 @@ export class FileProvider {
         objectUrl: true,
         file,
         order: this.#counter
-      };
-    });
+      });
+    }
+    if (!added.length) return [];
 
     await this.#probeAll(added);
 
-    for (const item of added) {
-      if (!this.#items.some((existing) => existing.id === item.id)) this.#items.push(item);
-    }
+    this.#items.push(...added);
     this.#items.sort((a, b) =>
       a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })
     );

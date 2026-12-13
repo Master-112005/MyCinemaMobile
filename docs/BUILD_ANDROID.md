@@ -164,8 +164,9 @@ of that folder: losing it means future APKs can no longer update the installed
 app.
 
 Builds published before 1.1.1 were debug-signed on ephemeral CI runners, so
-Android cannot install 1.1.1 over them. Uninstall the old MyCinema once, install
-1.1.1 manually, and from then on **Install update** works in place.
+Android cannot install a current release over them. Uninstall the old MyCinema
+once, install the current APK (1.1.2) manually, and from then on **Install
+update** works in place.
 
 **Keep the key.** Android will only install an update over an app signed with the
 same certificate. Debug builds from different CI runs have different debug keys,

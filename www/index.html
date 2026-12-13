@@ -127,7 +127,7 @@
         <span class="setting-icon" data-icon="download"></span>
         <span class="setting-copy">
           <strong>App updates</strong>
-          <small id="updateStatus">Version 1.0.0</small>
+          <small id="updateStatus">Version 1.1.2</small>
         </span>
         <button class="ghost-action" id="checkUpdates" type="button">Check</button>
       </div>
@@ -146,7 +146,7 @@
 
       <div class="about-card">
         <div class="about-name">MyCinema Mobile</div>
-        <div class="about-version" id="versionLabel">Version 1.0.0</div>
+        <div class="about-version" id="versionLabel">Version 1.1.2</div>
         <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
       </div>
     </div>
@@ -215,7 +215,10 @@
           <span id="playerKicker">NOW PLAYING</span>
           <strong id="playerTitle">Video</strong>
         </div>
-        <button class="icon-button" id="moreButton" type="button" aria-label="Playback settings">
+        <button class="icon-button" id="rotateQuick" type="button" aria-label="Lock landscape">
+          <span data-icon="rotate"></span>
+        </button>
+        <button class="icon-button" id="moreButton" type="button" aria-label="All playback settings">
           <span data-icon="more"></span>
         </button>
       </header>
@@ -284,52 +287,62 @@
     <section class="sheet" id="playerSheet" role="dialog" aria-modal="true" aria-label="Playback settings" hidden>
       <div class="sheet-grip" aria-hidden="true"></div>
       <header class="sheet-header">
-        <h2>Playback</h2>
+        <h2 id="playerSheetTitle">Playback</h2>
         <button class="icon-button" id="playerSheetClose" type="button" aria-label="Close playback settings">
           <span data-icon="close"></span>
         </button>
       </header>
       <div class="sheet-body">
         <div class="sheet-grid">
-          <div class="setting-row">
-            <span class="setting-icon" data-icon="speed"></span>
-            <span class="setting-copy"><strong>Speed</strong><small>Playback rate</small></span>
-          </div>
-          <div class="setting-options" id="speedOptions"></div>
-
-          <div class="setting-row">
-            <span class="setting-icon" data-icon="subtitles"></span>
-            <span class="setting-copy">
-              <strong>Subtitles</strong>
-              <small id="subtitleState">None loaded</small>
-            </span>
-            <button class="ghost-action" id="loadSubtitle" type="button">Load file</button>
-          </div>
-          <div class="setting-options" id="subtitlePositionOptions"></div>
-          <div class="setting-options" id="subtitleSizeOptions"></div>
-
-          <div class="setting-row">
-            <span class="setting-icon" data-icon="fit"></span>
-            <span class="setting-copy"><strong>Screen fit</strong><small>Fit keeps the whole frame visible</small></span>
-          </div>
-          <div class="setting-options" id="fitOptions"></div>
-
-          <div class="setting-row">
-            <span class="setting-icon" data-icon="rotate"></span>
-            <span class="setting-copy"><strong>Orientation</strong><small>Lock the player to landscape</small></span>
-            <button class="ghost-action" id="rotateButton" type="button">Lock landscape</button>
+          <div class="setting-group" data-section="speed">
+            <div class="setting-row">
+              <span class="setting-icon" data-icon="speed"></span>
+              <span class="setting-copy"><strong>Speed</strong><small>Playback rate</small></span>
+            </div>
+            <div class="setting-options" id="speedOptions"></div>
           </div>
 
-          <div class="setting-row">
-            <span class="setting-icon" data-icon="playCircle"></span>
-            <span class="setting-copy">
-              <strong>Continue where I left off</strong>
-              <small>Remember this video's position</small>
-            </span>
-            <label class="switch">
-              <input id="playerResumeToggle" type="checkbox" role="switch" aria-label="Remember playback position">
-              <span></span>
-            </label>
+          <div class="setting-group" data-section="subtitles">
+            <div class="setting-row">
+              <span class="setting-icon" data-icon="subtitles"></span>
+              <span class="setting-copy">
+                <strong>Subtitles</strong>
+                <small id="subtitleState">None loaded</small>
+              </span>
+              <button class="ghost-action" id="loadSubtitle" type="button">Load file</button>
+            </div>
+            <div class="setting-options" id="subtitlePositionOptions"></div>
+            <div class="setting-options" id="subtitleSizeOptions"></div>
+          </div>
+
+          <div class="setting-group" data-section="fit">
+            <div class="setting-row">
+              <span class="setting-icon" data-icon="fit"></span>
+              <span class="setting-copy"><strong>Screen fit</strong><small>Fit keeps the whole frame visible</small></span>
+            </div>
+            <div class="setting-options" id="fitOptions"></div>
+          </div>
+
+          <div class="setting-group" data-section="orientation">
+            <div class="setting-row">
+              <span class="setting-icon" data-icon="rotate"></span>
+              <span class="setting-copy"><strong>Orientation</strong><small>Lock the player to landscape</small></span>
+              <button class="ghost-action" id="rotateButton" type="button">Lock landscape</button>
+            </div>
+          </div>
+
+          <div class="setting-group" data-section="resume">
+            <div class="setting-row">
+              <span class="setting-icon" data-icon="playCircle"></span>
+              <span class="setting-copy">
+                <strong>Continue where I left off</strong>
+                <small>Remember this video's position</small>
+              </span>
+              <label class="switch">
+                <input id="playerResumeToggle" type="checkbox" role="switch" aria-label="Remember playback position">
+                <span></span>
+              </label>
+            </div>
           </div>
         </div>
       </div>

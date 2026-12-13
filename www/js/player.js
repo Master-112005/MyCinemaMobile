@@ -37,7 +37,10 @@ const FIT_MODES = [
 
 const HIDE_DELAY = 3200;
 const TAP_WINDOW = 250;
-const SAVE_INTERVAL = 3500;
+// Writing the resume map means serialising the whole map to localStorage.
+// Once every 3.5 s was enough to make flings and seeks hitch on Android; 8 s
+// is still far more precise than anyone needs when returning to a video.
+const SAVE_INTERVAL = 8000;
 
 export function createPlayerView({ onRequestClose }) {
   const dom = {
@@ -68,6 +71,7 @@ export function createPlayerView({ onRequestClose }) {
     muteButton: $('#muteButton'),
     fitButton: $('#fitButton'),
     rotateButton: $('#rotateButton'),
+    rotateQuick: $('#rotateQuick'),
     resumePill: $('#resumePill'),
     status: $('#playerStatus'),
     error: $('#playerError'),
@@ -78,6 +82,7 @@ export function createPlayerView({ onRequestClose }) {
     fastSeekIcon: $('#fastSeekIcon'),
     fastSeekTime: $('#fastSeekTime'),
     sheet: $('#playerSheet'),
+    sheetTitle: $('#playerSheetTitle'),
     sheetBackdrop: $('#playerSheetBackdrop'),
     sheetClose: $('#playerSheetClose'),
     speedOptions: $('#speedOptions'),
@@ -106,8 +111,14 @@ export function createPlayerView({ onRequestClose }) {
   let resumeTarget = null;
   let landscapeLocked = false;
   let sheetOpen = false;
+  let sheetMode = 'all';
   let lastVolume = 1;
   let muted = false;
+  // Incremented on every open/close. Async stream resolution is slow for SAF
+  // documents (the file may be copied), so a stale answer must not clobber the
+  // video the user opened afterwards.
+  let openToken = 0;
+  let wakeRequest = null;
 
   // ---------- helpers ----------
 
@@ -172,12 +183,14 @@ export function createPlayerView({ onRequestClose }) {
   // ---------- playback ----------
 
   async function openItem(nextItem, { autoplay = true, resume = true } = {}) {
+    const token = ++openToken;
     item = nextItem;
     clearError();
     dom.error.hidden = true;
     dom.element.classList.add('is-loading');
     dom.resumePill.hidden = true;
     resumeTarget = null;
+    dom.video.removeAttribute('poster');
     subtitles.unload();
     updateSubtitleState();
 
@@ -192,6 +205,10 @@ export function createPlayerView({ onRequestClose }) {
     } catch {
       url = '';
     }
+    // The user opened another video (or closed the player) while the stream was
+    // being resolved. That request now owns the element.
+    if (token !== openToken) return;
+
     if (!url) {
       dom.element.classList.remove('is-loading');
       showError('This video is no longer available. Re-import it to continue.');
@@ -209,6 +226,7 @@ export function createPlayerView({ onRequestClose }) {
       url,
       thumb: source?.thumbnailFor ? () => source.thumbnailFor(item) : null
     }).then((poster) => {
+      if (token !== openToken) return;
       if (poster && item?.id === nextItem.id && !dom.video.videoWidth) {
         dom.video.poster = poster;
       }
@@ -279,7 +297,8 @@ export function createPlayerView({ onRequestClose }) {
   function seekBy(seconds, { feedback = true } = {}) {
     const duration = dom.video.duration;
     if (!Number.isFinite(duration) || duration <= 0) return;
-    const next = clamp(dom.video.currentTime + seconds, 0, duration - 0.25);
+    const lastFrame = Math.max(0, duration - 0.25);
+    const next = clamp(dom.video.currentTime + seconds, 0, lastFrame);
     dom.video.currentTime = next;
     if (feedback) setStatus(seconds > 0 ? `+${seconds}s` : `${seconds}s`);
     showControls();
@@ -422,6 +441,8 @@ export function createPlayerView({ onRequestClose }) {
     clearTimeout(hideTimer);
     dom.element.classList.remove('controls-hidden');
     dom.element.classList.add('is-holding');
+    clearTimeout(statusTimer);
+    dom.status.classList.remove('is-visible');
     dom.fastSeek.hidden = false;
     dom.fastSeek.dataset.dir = hold.direction < 0 ? 'back' : 'forward';
     dom.fastSeekIcon.innerHTML = icon(hold.direction < 0 ? 'skipBack' : 'skipForward');
@@ -598,10 +619,10 @@ export function createPlayerView({ onRequestClose }) {
       haptic('light');
       if (stageSide(event) < 0) {
         flash(dom.flashLeft);
-        seekBy(-10);
+        seekBy(-10, { feedback: false });
       } else {
         flash(dom.flashRight);
-        seekBy(10);
+        seekBy(10, { feedback: false });
       }
     }
   });
@@ -691,17 +712,18 @@ export function createPlayerView({ onRequestClose }) {
     );
 
     const sub = settings.subtitleSettings || { position: 'bottom', size: '1' };
+    // Read the current values inside each callback: picking position then size
+    // must not undo the first choice with a stale closure.
+    const patchSubtitles = (patch) => {
+      const current = getSettings().subtitleSettings || { position: 'bottom', size: '1' };
+      settings = patchSettings({ subtitleSettings: { ...current, ...patch } });
+      applySubtitleStyle();
+    };
     dom.subtitlePositionOptions.replaceChildren(
-      ...chips(SUB_POSITIONS, sub.position, (value) => {
-        settings = patchSettings({ subtitleSettings: { ...sub, position: value } });
-        applySubtitleStyle();
-      })
+      ...chips(SUB_POSITIONS, sub.position, (value) => patchSubtitles({ position: value }))
     );
     dom.subtitleSizeOptions.replaceChildren(
-      ...chips(SUB_SIZES, sub.size, (value) => {
-        settings = patchSettings({ subtitleSettings: { ...sub, size: value } });
-        applySubtitleStyle();
-      })
+      ...chips(SUB_SIZES, sub.size, (value) => patchSubtitles({ size: value }))
     );
 
     dom.fitOptions.replaceChildren(
@@ -714,11 +736,30 @@ export function createPlayerView({ onRequestClose }) {
     dom.resumeToggle.checked = Boolean(settings.resumePlayback);
   }
 
-  function openSheet() {
-    if (sheetOpen) return;
+  const SHEET_TITLES = { all: 'Playback', speed: 'Playback speed', subtitles: 'Subtitles' };
+
+  function setSheetMode(mode) {
+    sheetMode = SHEET_TITLES[mode] ? mode : 'all';
+    dom.sheetTitle.textContent = SHEET_TITLES[sheetMode];
+    // The subtitle and speed buttons each open their own section; only the
+    // three-dot button shows the full sheet.
+    for (const group of dom.sheet.querySelectorAll('.setting-group')) {
+      group.hidden = sheetMode !== 'all' && group.dataset.section !== sheetMode;
+    }
+  }
+
+  function openSheet(mode = 'all') {
+    // A second shortcut while the sheet is already open just switches section
+    // instead of ignoring the tap.
+    if (sheetOpen) {
+      setSheetMode(mode);
+      showControls(true);
+      return;
+    }
     sheetOpen = true;
     clearTimeout(hideTimer);
     renderOptions();
+    setSheetMode(mode);
     dom.sheet.hidden = false;
     dom.sheetBackdrop.hidden = false;
     requestAnimationFrame(() => {
@@ -743,7 +784,7 @@ export function createPlayerView({ onRequestClose }) {
     scheduleHide();
   }
 
-  on(dom.more, 'click', openSheet);
+  on(dom.more, 'click', () => openSheet('all'));
   on(dom.sheetClose, 'click', closeSheet);
   on(dom.sheetBackdrop, 'click', closeSheet);
   on(dom.loadSubtitle, 'click', () => {
@@ -772,13 +813,20 @@ export function createPlayerView({ onRequestClose }) {
     updateTimeline();
   });
 
+  function requestWakeLock() {
+    if (releaseWakeLock || wakeRequest) return;
+    wakeRequest = keepAwake().then((release) => {
+      wakeRequest = null;
+      if (open) releaseWakeLock = release;
+      else void release();
+    });
+  }
+
   on(dom.video, 'play', () => {
     dom.toggle.dataset.state = 'playing';
     dom.element.classList.add('is-playing');
     scheduleHide();
-    void (async () => {
-      if (!releaseWakeLock) releaseWakeLock = await keepAwake();
-    })();
+    requestWakeLock();
   });
 
   on(dom.video, 'pause', () => {
@@ -834,20 +882,26 @@ export function createPlayerView({ onRequestClose }) {
   // ---------- controls ----------
 
   on(dom.toggle, 'click', togglePlay);
-  on(dom.skipBack, 'click', () => seekBy(-10));
-  on(dom.skipForward, 'click', () => seekBy(10));
+  on(dom.skipBack, 'click', () => {
+    flash(dom.flashLeft);
+    seekBy(-10, { feedback: false });
+  });
+  on(dom.skipForward, 'click', () => {
+    flash(dom.flashRight);
+    seekBy(10, { feedback: false });
+  });
   on(dom.prev, 'click', prev);
   on(dom.next, 'click', next);
   on(dom.back, 'click', () => void closeSelf());
   on(dom.subtitlesButton, 'click', () => {
-    openSheet();
+    openSheet('subtitles');
     applySubtitleStyle();
   });
   on(dom.muteButton, 'click', () => {
     toggleMute();
     showControls();
   });
-  on(dom.speedButton, 'click', openSheet);
+  on(dom.speedButton, 'click', () => openSheet('speed'));
   on(dom.fitButton, 'click', () => {
     const next = settings.fitMode === 'cover' ? 'contain' : 'cover';
     settings = patchSettings({ fitMode: next });
@@ -856,7 +910,19 @@ export function createPlayerView({ onRequestClose }) {
   });
 
   let landscape = false;
-  on(dom.rotateButton, 'click', async () => {
+
+  function syncOrientationButtons() {
+    dom.rotateButton.textContent = landscape ? 'Unlock rotation' : 'Lock landscape';
+    if (dom.rotateQuick) {
+      dom.rotateQuick.classList.toggle('is-active', landscape);
+      dom.rotateQuick.setAttribute(
+        'aria-label',
+        landscape ? 'Unlock rotation' : 'Lock landscape'
+      );
+    }
+  }
+
+  async function toggleOrientation() {
     landscape = !landscape;
     if (landscape) {
       const locked = await lockOrientation('landscape');
@@ -867,7 +933,13 @@ export function createPlayerView({ onRequestClose }) {
       landscapeLocked = false;
       setStatus('Rotation unlocked');
     }
-    dom.rotateButton.textContent = landscape ? 'Unlock rotation' : 'Lock landscape';
+    syncOrientationButtons();
+  }
+
+  on(dom.rotateButton, 'click', () => void toggleOrientation());
+  on(dom.rotateQuick, 'click', () => {
+    showControls();
+    void toggleOrientation();
   });
 
   on(dom.resumePill, 'click', () => {
@@ -979,7 +1051,10 @@ export function createPlayerView({ onRequestClose }) {
 
   async function closeSelf() {
     if (!open) return;
+    openToken += 1;
     abandonHold();
+    clearTimeout(tapTimer);
+    tapCount = 0;
     persistPosition(true);
     open = false;
     dom.video.pause();
@@ -1001,10 +1076,10 @@ export function createPlayerView({ onRequestClose }) {
     }
     if (landscapeLocked) {
       await unlockOrientation();
-      landscapeLocked = false;
-      landscape = false;
-      dom.rotateButton.textContent = 'Lock landscape';
     }
+    landscapeLocked = false;
+    landscape = false;
+    syncOrientationButtons();
     dom.error.hidden = true;
     document.title = 'MyCinema';
     onRequestClose?.();

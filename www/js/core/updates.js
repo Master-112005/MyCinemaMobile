@@ -291,6 +291,13 @@ export async function installRelease(release, { onProgress } = {}) {
           error: result.error || 'Android blocked this update.'
         };
       }
+      if (result?.started === false) {
+        return {
+          started: false,
+          mode: 'native',
+          error: result.error || 'The installer did not start.'
+        };
+      }
       onProgress?.(100);
       return { started: true, mode: 'native', error: null };
     } catch (error) {

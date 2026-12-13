@@ -37,6 +37,10 @@ player = createPlayerView({
 });
 
 window.addEventListener('popstate', () => {
+  if (player.isSheetOpen()) {
+    player.closeSheet();
+    return;
+  }
   if (player.isOpen()) {
     void player.close();
     return;
@@ -45,12 +49,13 @@ window.addEventListener('popstate', () => {
 });
 
 onBackButton(() => {
-  if (player.isOpen()) {
-    void player.close();
-    return;
-  }
+  // The playback sheet sits on top of the player; back should close it first.
   if (player.isSheetOpen()) {
     player.closeSheet();
+    return;
+  }
+  if (player.isOpen()) {
+    void player.close();
     return;
   }
   if (library.isSheetOpen()) {
