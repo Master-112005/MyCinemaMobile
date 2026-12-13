@@ -84,9 +84,10 @@ is the `version` field in `package.json` — `APP_VERSION` in
 
 - **App identity** — `com.myplayer.cinema`, label *MyCinema*
   (`capacitor.config.json`, `android/app/src/main/res/values/strings.xml`).
-- **Icons and splash** — generated from `www/assets/icon.svg` into every mipmap
-  density plus adaptive-icon foregrounds; launch screen is `#0A0B0D` with the
-  clapper mark. There is no default Capacitor artwork left.
+- **Icons and splash** — built from the official MyCinema artwork
+  (`MyPlayer/assets/mycinema-icon.png`) into `www/assets/icon-*.png`, every
+  mipmap density and adaptive-icon foreground; launch screen is `#0A0B0D` with
+  the same clapper mark. There is no default Capacitor artwork left.
 - **Theme** — dark `AppTheme` with a transparent status bar, so nothing flashes
   white between the splash and the first frame.
 - **Plugin** — `mycinema-media` is a `file:` dependency and is registered in
@@ -165,7 +166,7 @@ app.
 
 Builds published before 1.1.1 were debug-signed on ephemeral CI runners, so
 Android cannot install a current release over them. Uninstall the old MyCinema
-once, install the current APK (1.1.3) manually, and from then on **Install
+once, install the current APK (1.1.4) manually, and from then on **Install
 update** works in place.
 
 **Keep the key.** Android will only install an update over an app signed with the

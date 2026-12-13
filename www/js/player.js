@@ -31,10 +31,6 @@ const SUB_SIZES = [
   { value: '1.25', label: 'Large' },
   { value: '1.5', label: 'Extra large' }
 ];
-const FIT_MODES = [
-  { value: 'contain', label: 'Fit' },
-  { value: 'cover', label: 'Fill' }
-];
 
 const HIDE_DELAY = 3200;
 const TAP_WINDOW = 250;
@@ -88,7 +84,6 @@ export function createPlayerView({ onRequestClose }) {
     speedOptions: $('#speedOptions'),
     subtitlePositionOptions: $('#subtitlePositionOptions'),
     subtitleSizeOptions: $('#subtitleSizeOptions'),
-    fitOptions: $('#fitOptions'),
     subtitleState: $('#subtitleState'),
     loadSubtitle: $('#loadSubtitle'),
     subtitleInput: $('#subtitleInput')
@@ -724,13 +719,6 @@ export function createPlayerView({ onRequestClose }) {
     dom.subtitleSizeOptions.replaceChildren(
       ...chips(SUB_SIZES, sub.size, (value) => patchSubtitles({ size: value }))
     );
-
-    dom.fitOptions.replaceChildren(
-      ...chips(FIT_MODES, settings.fitMode || 'contain', (value) => {
-        settings = patchSettings({ fitMode: value });
-        dom.element.classList.toggle('fit-cover', value === 'cover');
-      })
-    );
   }
 
   const SHEET_TITLES = { all: 'Playback', speed: 'Playback speed', subtitles: 'Subtitles' };
@@ -916,11 +904,7 @@ export function createPlayerView({ onRequestClose }) {
   async function toggleOrientation() {
     landscape = !landscape;
     if (landscape) {
-      const locked = await lockOrientation('landscape');
-      landscapeLocked = locked;
-      // The icon's active state is the confirmation; only explain the rare
-      // case where the device refuses to lock.
-      if (!locked) setStatus('Rotate your device');
+      landscapeLocked = await lockOrientation('landscape');
     } else {
       await unlockOrientation();
       landscapeLocked = false;

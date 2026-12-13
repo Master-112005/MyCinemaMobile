@@ -12,6 +12,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="MyCinema">
   <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <link rel="stylesheet" href="css/base.css">
   <link rel="stylesheet" href="css/library.css">
   <link rel="stylesheet" href="css/player.css">
@@ -24,6 +26,7 @@
   <div class="app" id="libraryView">
     <header class="topbar" id="topbar">
       <div class="brand">
+        <img class="brand-mark" src="assets/icon-64.png" alt="" width="30" height="30">
         <strong>MyCinema</strong>
       </div>
       <div class="topbar-actions">
@@ -115,7 +118,7 @@
         <span class="setting-icon" data-icon="download"></span>
         <span class="setting-copy">
           <strong>App updates</strong>
-          <small id="updateStatus">Version 1.1.3</small>
+          <small id="updateStatus">Version 1.1.4</small>
         </span>
         <button class="ghost-action" id="checkUpdates" type="button">Check</button>
       </div>
@@ -134,7 +137,7 @@
 
       <div class="about-card">
         <div class="about-name">MyCinema Mobile</div>
-        <div class="about-version" id="versionLabel">Version 1.1.3</div>
+        <div class="about-version" id="versionLabel">Version 1.1.4</div>
         <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
       </div>
     </div>
@@ -223,6 +226,15 @@
       </div>
 
       <div class="player-bottom">
+        <div class="quick-row">
+          <button class="control-button quick-button" id="subtitlesButton" type="button" aria-label="Subtitles">
+            <span data-icon="subtitles"></span>
+          </button>
+          <button class="control-button quick-button" id="rotateQuick" type="button" aria-label="Lock landscape">
+            <span data-icon="rotate"></span>
+          </button>
+        </div>
+
         <div class="timeline-row">
           <span class="time-label" id="currentTime">0:00</span>
           <div class="seek" id="seek" role="slider" aria-label="Seek video"
@@ -241,9 +253,6 @@
           <button class="control-button" id="prevVideo" type="button" aria-label="Previous video">
             <span data-icon="prevTrack"></span>
           </button>
-          <button class="control-button" id="subtitlesButton" type="button" aria-label="Subtitles">
-            <span data-icon="subtitles"></span>
-          </button>
           <button class="control-button" id="speedButton" type="button" aria-label="Playback speed">
             <span data-icon="speed"></span>
             <span class="control-badge" id="speedBadge">1&times;</span>
@@ -251,9 +260,6 @@
           <span class="control-spacer"></span>
           <button class="control-button" id="muteButton" type="button" aria-label="Mute">
             <span data-icon="volume"></span>
-          </button>
-          <button class="control-button" id="rotateQuick" type="button" aria-label="Lock landscape">
-            <span data-icon="rotate"></span>
           </button>
           <button class="control-button" id="fitButton" type="button" aria-label="Aspect fit">
             <span data-icon="fit"></span>
@@ -301,14 +307,6 @@
             </div>
             <div class="setting-options" id="subtitlePositionOptions"></div>
             <div class="setting-options" id="subtitleSizeOptions"></div>
-          </div>
-
-          <div class="setting-group" data-section="fit">
-            <div class="setting-row">
-              <span class="setting-icon" data-icon="fit"></span>
-              <span class="setting-copy"><strong>Screen fit</strong><small>Fit keeps the whole frame visible</small></span>
-            </div>
-            <div class="setting-options" id="fitOptions"></div>
           </div>
         </div>
       </div>

@@ -40,6 +40,15 @@
   min-width: 0;
 }
 
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 9px;
+  object-fit: cover;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
 .brand strong {
   font-size: 16px;
   font-weight: 650;

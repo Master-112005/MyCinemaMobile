@@ -311,6 +311,22 @@
   transition: opacity 0.3s, transform 0.3s;
 }
 
+.quick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.quick-row .quick-button {
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(16, 18, 21, 0.58);
+}
+
 .timeline-row {
   display: flex;
   align-items: center;
@@ -442,7 +458,7 @@
     gap: 2px;
   }
 
-  .control-button {
+  .control-row .control-button {
     flex: 1 1 0;
     min-width: 0;
   }
@@ -488,7 +504,8 @@
 
 .player.controls-hidden .player-top,
 .player.controls-hidden .player-bottom,
-.player.controls-hidden .transport {
+.player.controls-hidden .transport,
+.player.controls-hidden .resume-pill {
   opacity: 0;
   pointer-events: none;
 }
@@ -509,13 +526,17 @@
   opacity: 0;
 }
 
+.player.controls-hidden .resume-pill {
+  transform: translateY(8px);
+}
+
 /* ---------- resume pill ---------- */
 
 .resume-pill {
   position: absolute;
   z-index: 8;
   right: calc(14px + var(--safe-right));
-  bottom: calc(112px + var(--safe-bottom));
+  bottom: calc(158px + var(--safe-bottom));
   min-height: 40px;
   padding: 0 16px;
   border: 1px solid rgba(255, 255, 255, 0.28);
