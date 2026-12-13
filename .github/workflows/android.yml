@@ -48,7 +48,10 @@ jobs:
             www/js/core/config.js
             www/js/core/updates.js
             www/js/media/native-provider.js
-            www/assets/icon.svg
+            www/assets/icon-192.png
+            www/assets/icon-512.png
+            www/assets/icon-maskable-512.png
+            www/assets/apple-touch-icon.png
             plugins/mycinema-media/package.json
             plugins/mycinema-media/android/src/main/AndroidManifest.xml
             plugins/mycinema-media/android/src/main/java/com/myplayer/cinema/media/MyCinemaMediaPlugin.kt
