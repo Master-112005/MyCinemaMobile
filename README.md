@@ -66,12 +66,13 @@ publish — but produces an APK instead of a desktop installer:
 
 1. **Verify** (every push and pull request): checks out the repo, runs `npm ci`,
    confirms the files the build depends on are present, `node --check`s every
-   module in `www/` and `scripts/`, checks that `APP_VERSION` matches
-   `package.json`, and validates that `capacitor.config.json` still points at
-   `www/` and still depends on the local plugin.
+   module in `www/` and `scripts/`, copies the version from `package.json` into
+   `APP_VERSION`, the HTML labels and Gradle, and validates that
+   `capacitor.config.json` still points at `www/` and still depends on the local
+   plugin.
 2. **Build** (after verify): installs JDK 21 and the Android SDK, runs
-   `npx cap sync android`, stamps `versionCode`/`versionName` from
-   `package.json`, builds with Gradle, and uploads `MyCinema-<version>.apk`,
+   `npx cap sync android`, re-applies the version with `npm run version:sync`,
+   builds with Gradle, and uploads `MyCinema-<version>.apk`,
    `update.json` and `SHA256SUMS.txt` as a workflow artifact. With the signing
    secrets below it builds a signed release APK; a `master` push without them
    fails instead of publishing a debug APK that cannot update itself.
@@ -82,6 +83,12 @@ publish — but produces an APK instead of a desktop installer:
 
 You can also trigger it by hand from the **Actions** tab
 (*Verify and release APK* → *Run workflow*).
+
+`package.json` is the only version you edit. `scripts/sync-version.mjs` copies it
+to `APP_VERSION` in `www/js/core/config.js`, the static labels in `www/index.html`
+and `versionCode`/`versionName` in `android/app/build.gradle`. It runs
+automatically on `npm start`, `npm run dev`, `npm run sync`, and in CI; to apply
+it by hand after a bump, run `npm run version:sync`.
 
 ### Release signing (required for in-app updates)
 

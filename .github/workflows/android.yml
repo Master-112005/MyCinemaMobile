@@ -55,6 +55,7 @@ jobs:
             plugins/mycinema-media/package.json
             plugins/mycinema-media/android/src/main/AndroidManifest.xml
             plugins/mycinema-media/android/src/main/java/com/myplayer/cinema/media/MyCinemaMediaPlugin.kt
+            scripts/sync-version.mjs
             android/settings.gradle
             android/app/build.gradle
             android/gradlew
@@ -83,20 +84,10 @@ jobs:
           fi
           echo "Checked $count JavaScript files."
 
-      - name: Check the version is consistent
+      - name: Derive the app version from package.json
         run: |
-          version=$(node -p "require('./package.json').version")
-          web=$(node -p "
-            const fs = require('node:fs');
-            const source = fs.readFileSync('www/js/core/config.js', 'utf8');
-            const match = source.match(/APP_VERSION\s*=\s*'([^']+)'/);
-            match ? match[1] : '';
-          ")
-          echo "package.json: $version / www/js/core/config.js: ${web:-missing}"
-          if [ "$version" != "$web" ]; then
-            echo "::error::Bump APP_VERSION in www/js/core/config.js to $version (the app compares its own version with the release tag)."
-            exit 1
-          fi
+          npm run version:sync
+          echo "package.json version: $(node -p "require('./package.json').version")"
 
       - name: Check the Capacitor config matches the package
         run: |
@@ -178,21 +169,21 @@ jobs:
         id: version
         run: |
           version=$(node -p "require('./package.json').version")
-          IFS=. read -r major minor patch <<< "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "code=$((major * 10000 + minor * 100 + patch))" >> "$GITHUB_OUTPUT"
           echo "package.json version: $version"
+
+      - name: Derive the app version from package.json
+        run: npm run version:sync
 
       - name: Copy the web layer into the Android project
         run: npx cap sync android
 
-      - name: Point Gradle at the SDK and align the version numbers
+      - name: Point Gradle at the SDK and confirm the version
         run: |
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-          sed -i "s/versionCode .*/versionCode ${{ steps.version.outputs.code }}/" android/app/build.gradle
-          sed -i "s/versionName \".*\"/versionName \"${{ steps.version.outputs.version }}\"/" android/app/build.gradle
           grep -E 'versionCode|versionName' android/app/build.gradle
+          grep -n "APP_VERSION" www/js/core/config.js
 
       - name: Build the APK
         id: gradle

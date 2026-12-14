@@ -5,9 +5,10 @@
   "description": "MyCinema for mobile — a local video library and player. Nothing leaves the device.",
   "type": "module",
   "scripts": {
-    "start": "node scripts/dev-server.mjs",
-    "dev": "node scripts/dev-server.mjs --open",
-    "sync": "cap sync",
+    "start": "node scripts/sync-version.mjs && node scripts/dev-server.mjs",
+    "dev": "node scripts/sync-version.mjs && node scripts/dev-server.mjs --open",
+    "sync": "node scripts/sync-version.mjs && cap sync",
+    "version:sync": "node scripts/sync-version.mjs",
     "add:android": "cap add android",
     "open:android": "cap open android",
     "run:android": "cap run android"
