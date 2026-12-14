@@ -235,9 +235,14 @@
 
       <div class="player-bottom">
         <div class="quick-row">
-          <button class="control-button quick-button" id="subtitlesButton" type="button" aria-label="Subtitles">
-            <span data-icon="subtitles"></span>
-          </button>
+          <div class="quick-group">
+            <button class="control-button quick-button" id="subtitlesButton" type="button" aria-label="Subtitles">
+              <span data-icon="subtitles"></span>
+            </button>
+            <button class="control-button quick-button" id="audioButton" type="button" aria-label="Audio track">
+              <span data-icon="audioTracks"></span>
+            </button>
+          </div>
           <button class="control-button quick-button" id="rotateQuick" type="button" aria-label="Lock landscape">
             <span data-icon="rotate"></span>
           </button>
@@ -315,6 +320,18 @@
               <span class="setting-copy"><strong>Speed</strong><small>Playback rate</small></span>
             </div>
             <div class="setting-options" id="speedOptions"></div>
+          </div>
+
+          <div class="setting-group" data-section="audio">
+            <div class="setting-row">
+              <span class="setting-icon" data-icon="audioTracks"></span>
+              <span class="setting-copy">
+                <strong>Audio track</strong>
+                <small id="audioTrackState">Default audio</small>
+              </span>
+            </div>
+            <div class="setting-options" id="audioTrackOptions"></div>
+            <p class="setting-hint" id="audioTrackHint" hidden></p>
           </div>
 
           <div class="setting-group" data-section="subtitles">

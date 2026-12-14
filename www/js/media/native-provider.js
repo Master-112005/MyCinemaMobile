@@ -145,6 +145,9 @@ export class NativeProvider {
         const url = result?.url || convertFileSrc(result?.path);
         if (url) {
           item.localUrl = url;
+          // The real file behind the stream URL. Audio-track inspection reads
+          // the container directly, so it needs the path, not the http URL.
+          if (result?.path) item.localPath = result.path;
           return url;
         }
       } catch {

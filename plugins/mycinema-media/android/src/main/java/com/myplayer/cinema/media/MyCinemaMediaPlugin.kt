@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -35,7 +39,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * MyCinema's bridge to the device's video library.
@@ -68,6 +74,24 @@ class MyCinemaMediaPlugin : Plugin() {
         private const val THUMB_WIDTH = 480
         private const val THUMB_HEIGHT = 270
         private const val THUMB_QUALITY = 78
+        private const val AUDIO_BUFFER_SIZE = 1 shl 20
+
+        // Containers store languages as ISO 639-2 ("eng", "hin"), which
+        // `Locale.forLanguageTag` does not understand. Map the common ones to
+        // their two-letter form so the sheet can show "English" not "eng".
+        private val LANGUAGE_ALIASES = mapOf(
+            "eng" to "en", "hin" to "hi", "jpn" to "ja", "chi" to "zh", "zho" to "zh",
+            "spa" to "es", "fre" to "fr", "fra" to "fr", "ger" to "de", "deu" to "de",
+            "kor" to "ko", "rus" to "ru", "ara" to "ar", "por" to "pt", "ita" to "it",
+            "tam" to "ta", "tel" to "te", "mal" to "ml", "kan" to "kn", "ben" to "bn",
+            "mar" to "mr", "guj" to "gu", "pan" to "pa", "pun" to "pa", "urd" to "ur",
+            "tur" to "tr", "vie" to "vi", "tha" to "th", "ind" to "id", "may" to "ms",
+            "msa" to "ms", "pol" to "pl", "dut" to "nl", "nld" to "nl", "swe" to "sv",
+            "nor" to "no", "dan" to "da", "fin" to "fi", "gre" to "el", "ell" to "el",
+            "heb" to "he", "per" to "fa", "fas" to "fa", "ukr" to "uk", "cze" to "cs",
+            "ces" to "cs", "hun" to "hu", "rum" to "ro", "ron" to "ro", "fil" to "fil",
+            "tgl" to "fil", "nep" to "ne", "sin" to "si", "swa" to "sw", "amh" to "am"
+        )
 
         private val VIDEO_EXTENSIONS = setOf(
             "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "flv", "ts", "m2ts",
@@ -517,6 +541,278 @@ class MyCinemaMediaPlugin : Plugin() {
                 call.reject("thumbnail failed", error)
             }
         }
+    }
+
+    // ---------------------------------------------------------------- audio tracks
+
+    /**
+     * List the audio tracks inside one video.
+     *
+     * <video> in the WebView always plays the first track and exposes no
+     * selection API, so the app builds its own picker from what the container
+     * really holds: language, codec and channel layout per track.
+     */
+    @PluginMethod
+    fun listAudioTracks(call: PluginCall) {
+        background {
+            val extractor = MediaExtractor()
+            try {
+                val file = resolveMediaFile(
+                    call.getString("path"),
+                    call.getString("uri"),
+                    call.getString("id")
+                ) ?: run {
+                    call.reject("this video has not been prepared for playback yet")
+                    return@background
+                }
+                extractor.setDataSource(file)
+
+                val tracks = JSArray()
+                var order = 0
+                for (index in 0 until extractor.trackCount) {
+                    val format = runCatching { extractor.getTrackFormat(index) }.getOrNull() ?: continue
+                    val mime = runCatching { format.getString(MediaFormat.KEY_MIME) }.getOrNull() ?: continue
+                    if (!mime.startsWith("audio/")) continue
+
+                    // Metadata is provider-dependent: anything unexpected is
+                    // treated as "no language" rather than failing the list.
+                    val language = runCatching { format.getString(MediaFormat.KEY_LANGUAGE) }
+                        .getOrNull() ?: ""
+                    val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    } else {
+                        0
+                    }
+                    val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    } else {
+                        0
+                    }
+                    val bitrate = if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                        format.getInteger(MediaFormat.KEY_BIT_RATE)
+                    } else {
+                        0
+                    }
+
+                    tracks.put(JSObject().apply {
+                        put("index", index)
+                        put("order", order)
+                        put("mime", mime)
+                        put("language", language)
+                        put("channels", channels)
+                        put("sampleRate", sampleRate)
+                        put("bitrate", bitrate)
+                        put("label", audioLabel(language, mime, channels, order))
+                        // The first audio track is the one the WebView plays on
+                        // its own, so the picker treats it as "original".
+                        put("default", order == 0)
+                        put("switchable", canSeparateAudio(mime))
+                    })
+                    order += 1
+                }
+                call.resolve(JSObject().put("tracks", tracks).put("count", order))
+            } catch (error: Exception) {
+                call.reject("could not read the audio tracks", error)
+            } finally {
+                runCatching { extractor.release() }
+            }
+        }
+    }
+
+    /**
+     * Copy one audio track into a small cache file the WebView can play next to
+     * the (muted) video. No transcoding: samples are remuxed as they are, which
+     * is why only codecs MediaMuxer accepts are offered.
+     */
+    @PluginMethod
+    fun prepareAudioTrack(call: PluginCall) {
+        val trackIndex = call.getInt("trackIndex") ?: run {
+            call.reject("trackIndex is required")
+            return
+        }
+
+        background {
+            val extractor = MediaExtractor()
+            var muxer: MediaMuxer? = null
+            var started = false
+            var partial: File? = null
+            var completed = false
+            try {
+                val file = resolveMediaFile(
+                    call.getString("path"),
+                    call.getString("uri"),
+                    call.getString("id")
+                ) ?: run {
+                    call.reject("this video has not been prepared for playback yet")
+                    return@background
+                }
+                extractor.setDataSource(file)
+                if (trackIndex < 0 || trackIndex >= extractor.trackCount) {
+                    call.reject("no such audio track")
+                    return@background
+                }
+
+                val format = extractor.getTrackFormat(trackIndex)
+                val mime = runCatching { format.getString(MediaFormat.KEY_MIME) }.getOrNull() ?: ""
+                val (extension, outputFormat) = when {
+                    mime == "audio/mp4a-latm" ->
+                        "m4a" to MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                    (mime == "audio/opus" || mime == "audio/vorbis") &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                        "webm" to MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                    else -> {
+                        call.reject("this audio track cannot be separated on this device")
+                        return@background
+                    }
+                }
+
+                val target = audioCacheFile(call.getString("id") ?: file, trackIndex, extension)
+                if (target.isFile && target.length() > 0L) {
+                    call.resolve(JSObject().put("path", target.absolutePath))
+                    return@background
+                }
+
+                // Write to .part and rename at the end so an interrupted copy
+                // never looks like a usable track.
+                val working = File(target.parentFile, target.name + ".part")
+                partial = working
+                // Leftovers from an interrupted run can never be reused.
+                streamCache.listFiles()?.forEach { stale ->
+                    if (stale.name.endsWith(".part") && stale.name != working.name) stale.delete()
+                }
+                working.delete()
+
+                val out = MediaMuxer(working.absolutePath, outputFormat)
+                muxer = out
+                extractor.selectTrack(trackIndex)
+                val outTrack = out.addTrack(format)
+                out.start()
+                started = true
+
+                // One buffer reused for every sample; 1 MB comfortably fits any
+                // audio sample, and a bogus declared size cannot balloon memory.
+                val declared = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                } else {
+                    0
+                }
+                val capacity = maxOf(AUDIO_BUFFER_SIZE, minOf(declared, 4 * AUDIO_BUFFER_SIZE))
+                val buffer = ByteBuffer.allocateDirect(capacity)
+                val info = MediaCodec.BufferInfo()
+                while (true) {
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
+                    info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
+                    out.writeSampleData(outTrack, buffer, info)
+                    if (!extractor.advance()) break
+                }
+
+                // `stop()` is what finalises the container: if it fails the file
+                // is not trustworthy, so do not keep it.
+                val finalised = runCatching { out.stop() }.isSuccess
+                started = false
+                runCatching { out.release() }
+                muxer = null
+
+                if (!finalised || working.length() <= 0L) {
+                    call.reject("this audio track could not be written")
+                    return@background
+                }
+                if (target.exists()) target.delete()
+                if (!working.renameTo(target)) {
+                    working.copyTo(target, overwrite = true)
+                    working.delete()
+                }
+                completed = true
+                call.resolve(JSObject().put("path", target.absolutePath))
+            } catch (error: Exception) {
+                call.reject("could not extract this audio track", error)
+            } finally {
+                runCatching { if (started) muxer?.stop() }
+                runCatching { muxer?.release() }
+                runCatching { extractor.release() }
+                if (!completed) runCatching { partial?.delete() }
+            }
+        }
+    }
+
+    /**
+     * The real file behind a prepared stream. Playback already resolved (or
+     * copied) the item, so the cache copy from `prepareStream` is reused and
+     * cloud documents are not downloaded twice.
+     */
+    private fun resolveMediaFile(path: String?, uriString: String?, id: String?): String? {
+        if (!path.isNullOrBlank()) readablePath(File(path))?.let { return it }
+        if (uriString.isNullOrBlank()) return null
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        directPathFor(uri)?.let { return it }
+        val cached = cacheFileFor(id ?: uriString, uriString)
+        return if (cached.isFile && cached.length() > 0L) cached.absolutePath else null
+    }
+
+    /** Whether [mime] can survive a MediaMuxer remux into a playable container. */
+    private fun canSeparateAudio(mime: String): Boolean = when (mime) {
+        "audio/mp4a-latm" -> true
+        "audio/opus", "audio/vorbis" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        else -> false
+    }
+
+    private fun audioCacheFile(id: String, trackIndex: Int, extension: String): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$id#$trackIndex".toByteArray())
+            .take(8)
+            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+        return File(streamCache, "a_$digest.$extension")
+    }
+
+    private fun audioLabel(language: String, mime: String, channels: Int, order: Int): String {
+        val parts = ArrayList<String>(3)
+        languageName(language)?.let { parts.add(it) }
+        codecName(mime)?.let { parts.add(it) }
+        channelName(channels)?.let { parts.add(it) }
+        if (parts.isEmpty()) parts.add("Track ${order + 1}")
+        return parts.joinToString(" · ")
+    }
+
+    private fun languageName(language: String): String? {
+        val code = language.trim().lowercase(Locale.ROOT)
+        if (code.isEmpty() || code == "und" || code == "unknown" || code == "mul") return null
+        val tag = LANGUAGE_ALIASES[code] ?: code
+        val name = Locale.forLanguageTag(tag).displayName
+        if (name.isBlank() || name.equals(tag, ignoreCase = true) || name.equals(code, ignoreCase = true)) {
+            return code.uppercase(Locale.ROOT)
+        }
+        return name
+    }
+
+    private fun codecName(mime: String): String? = when (mime) {
+        "audio/mp4a-latm" -> "AAC"
+        "audio/ac3" -> "AC-3"
+        "audio/eac3" -> "E-AC-3"
+        "audio/dts" -> "DTS"
+        "audio/opus" -> "Opus"
+        "audio/vorbis" -> "Vorbis"
+        "audio/flac" -> "FLAC"
+        "audio/mpeg" -> "MP3"
+        "audio/raw" -> "PCM"
+        "audio/true-hd" -> "TrueHD"
+        else -> mime.removePrefix("audio/").uppercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+    }
+
+    private fun channelName(channels: Int): String? = when {
+        channels <= 0 -> null
+        channels == 1 -> "Mono"
+        channels == 2 -> "Stereo"
+        channels == 6 -> "5.1"
+        channels == 8 -> "7.1"
+        else -> "$channels ch"
     }
 
     // ---------------------------------------------------------------- updates

@@ -16,6 +16,7 @@ import {
 } from './core/store.js';
 import { haptic, keepAwake, lockOrientation, setStatusBarHidden, unlockOrientation } from './core/platform.js';
 import { parseSubtitles, SubtitleTrack } from './media/subtitles.js';
+import { AlternateAudio, listAudioTracks, prepareAudioTrack } from './media/audio-tracks.js';
 import { getPoster } from './media/poster.js';
 import { mediaSource } from './media/index.js';
 import { clearStatus } from './core/toast.js';
@@ -63,6 +64,7 @@ export function createPlayerView({ onRequestClose }) {
     prev: $('#prevVideo'),
     next: $('#nextVideo'),
     subtitlesButton: $('#subtitlesButton'),
+    audioButton: $('#audioButton'),
     speedButton: $('#speedButton'),
     speedBadge: $('#speedBadge'),
     muteButton: $('#muteButton'),
@@ -88,6 +90,9 @@ export function createPlayerView({ onRequestClose }) {
     sheetBackdrop: $('#playerSheetBackdrop'),
     sheetClose: $('#playerSheetClose'),
     speedOptions: $('#speedOptions'),
+    audioTrackOptions: $('#audioTrackOptions'),
+    audioTrackState: $('#audioTrackState'),
+    audioTrackHint: $('#audioTrackHint'),
     subtitlePositionOptions: $('#subtitlePositionOptions'),
     subtitleSizeOptions: $('#subtitleSizeOptions'),
     subtitleState: $('#subtitleState'),
@@ -96,6 +101,9 @@ export function createPlayerView({ onRequestClose }) {
   };
 
   const subtitles = new SubtitleTrack(dom.subtitleLayer);
+  // <video> can only ever play the container's first audio track. An alternate
+  // one is carried by a hidden <audio> element kept in step with the picture.
+  const altAudio = new AlternateAudio(dom.video, { getVolume: () => (muted ? 0 : volumeLevel) });
 
   let settings = getSettings();
   let queue = { items: [], index: 0 };
@@ -128,6 +136,15 @@ export function createPlayerView({ onRequestClose }) {
   // video the user opened afterwards.
   let openToken = 0;
   let wakeRequest = null;
+  // Audio-track picker state. The list is read once per video (the native
+  // plugin probes the container), and `audioLoadedFor` remembers which item it
+  // belongs to so reopening the sheet does not re-scan.
+  let audioTracks = [];
+  let audioTrackReason = '';
+  let audioBusy = false;
+  let audioReadToken = 0;
+  let audioLoadedFor = '';
+  let selectedAudioTrack = null;
 
   // ---------- helpers ----------
 
@@ -202,6 +219,7 @@ export function createPlayerView({ onRequestClose }) {
     dom.video.removeAttribute('poster');
     subtitles.unload();
     updateSubtitleState();
+    resetAudioTrack();
 
     dom.title.textContent = item.title;
     dom.kicker.textContent = item.folder || 'Now playing';
@@ -333,17 +351,20 @@ export function createPlayerView({ onRequestClose }) {
         if (graph.state === 'suspended') void graph.resume();
         boostGain.gain.value = percent / 100;
         dom.video.volume = 1;
-        return;
+      } else {
+        // No amplification path available: cap at the element's maximum.
+        dom.video.volume = 1;
       }
-      // No amplification path available: cap at the element's maximum.
-      dom.video.volume = 1;
-      return;
+    } else {
+      if (boostGain) {
+        boostGain.gain.value = 1;
+        resumeAudioGraph();
+      }
+      dom.video.volume = percent / 100;
     }
-    if (boostGain) {
-      boostGain.gain.value = 1;
-      resumeAudioGraph();
-    }
-    dom.video.volume = percent / 100;
+    // A swapped-in audio track lives on its own element and has to follow the
+    // same level (and the same above-100% boost) as the picture.
+    altAudio.applyVolume();
   }
 
   function updateVolumeUI() {
@@ -794,6 +815,144 @@ export function createPlayerView({ onRequestClose }) {
     void loadSubtitleFile(file);
   });
 
+  // ---------- audio tracks ----------
+  //
+  // Mirrors the subtitle picker: the quick button opens the "Audio track"
+  // section, which lists what the native plugin found inside the container.
+  // The first track is what <video> plays on its own; any other one is remuxed
+  // into the cache and played beside the muted picture.
+
+  function updateAudioHint() {
+    if (!dom.audioTrackHint) return;
+    let message = '';
+    if (audioTrackReason) message = audioTrackReason;
+    else if (audioTracks.length === 1) message = 'This video has a single audio track.';
+    dom.audioTrackHint.textContent = message;
+    dom.audioTrackHint.hidden = !message;
+  }
+
+  function updateAudioState() {
+    if (dom.audioTrackState) {
+      if (altAudio.active) {
+        dom.audioTrackState.textContent = `${altAudio.track?.label || 'Alternative track'} · swapped`;
+      } else if (audioTracks.length > 1) {
+        dom.audioTrackState.textContent = `${audioTracks[0].label} · ${audioTracks.length} tracks`;
+      } else if (audioTracks.length === 1) {
+        dom.audioTrackState.textContent = `${audioTracks[0].label} · single track`;
+      } else {
+        dom.audioTrackState.textContent = audioBusy ? 'Reading tracks…' : 'Default audio';
+      }
+    }
+    dom.audioButton?.classList.toggle('is-active', altAudio.active);
+    updateAudioHint();
+  }
+
+  function resetAudioTrack({ keepList = false } = {}) {
+    altAudio.release();
+    selectedAudioTrack = null;
+    if (!keepList) {
+      audioTracks = [];
+      audioTrackReason = '';
+      audioBusy = false;
+      audioReadToken += 1;
+      audioLoadedFor = '';
+    }
+    applyVolume();
+    updateAudioState();
+  }
+
+  async function readAudioTracks() {
+    if (!item || audioBusy) return;
+    const target = item;
+    const token = ++audioReadToken;
+    audioBusy = true;
+    audioTrackReason = '';
+    renderAudioChips();
+    updateAudioState();
+    try {
+      const result = await listAudioTracks(target);
+      if (token !== audioReadToken || item?.id !== target.id) return;
+      audioTracks = result.tracks;
+      audioTrackReason = result.reason;
+      audioLoadedFor = target.id;
+    } catch {
+      if (token !== audioReadToken) return;
+      audioTracks = [];
+      audioTrackReason = 'Could not read the audio tracks in this video.';
+    } finally {
+      if (token === audioReadToken) {
+        audioBusy = false;
+        renderAudioChips();
+        updateAudioState();
+      }
+    }
+  }
+
+  function renderAudioChips() {
+    if (!dom.audioTrackOptions) return;
+    const primary = audioTracks[0] || null;
+    // The first audio track is the one the picture already plays, so it is the
+    // "original" choice rather than a separate switch.
+    const options = [
+      { value: 'original', label: primary ? `${primary.label} (default)` : 'Default' }
+    ];
+    for (const track of audioTracks) {
+      if (track === primary || track.default) continue;
+      options.push({
+        value: String(track.index),
+        label: track.switchable === false ? `${track.label} · unsupported` : track.label
+      });
+    }
+    const current = altAudio.active ? String(selectedAudioTrack?.index ?? '') : 'original';
+    dom.audioTrackOptions.replaceChildren(
+      ...chips(options, current, (value) => void chooseAudioTrack(value))
+    );
+    if (audioBusy) {
+      for (const button of dom.audioTrackOptions.children) button.disabled = true;
+    }
+    updateAudioHint();
+  }
+
+  async function chooseAudioTrack(value) {
+    if (audioBusy) return;
+    if (value === 'original' || !item) {
+      resetAudioTrack({ keepList: true });
+      renderAudioChips();
+      setStatus('Default audio');
+      return;
+    }
+    const track = audioTracks.find((candidate) => String(candidate.index) === String(value));
+    if (!track) return;
+    if (track.switchable === false) {
+      setStatus("This track can't be separated on this device", 2800);
+      return;
+    }
+
+    audioBusy = true;
+    renderAudioChips();
+    updateAudioState();
+    const target = item;
+    // Remuxing a feature-length track takes a moment; say so instead of leaving
+    // the chips greyed out with no explanation.
+    setStatus(`Preparing ${track.label}…`, 8000);
+    try {
+      const url = await prepareAudioTrack(target, track.index);
+      // The user may have moved to another video while the track was being
+      // extracted; that new video owns the sound now.
+      if (item !== target) return;
+      await altAudio.load(url, track);
+      selectedAudioTrack = track;
+      setStatus(`Audio: ${track.label}`, 2200);
+    } catch (error) {
+      resetAudioTrack({ keepList: true });
+      setStatus(error?.message || 'Could not switch the audio track', 3200);
+    } finally {
+      audioBusy = false;
+      renderAudioChips();
+      updateAudioState();
+    }
+  }
+
   // ---------- options sheet ----------
 
   function chips(values, current, onPick) {
@@ -843,16 +1002,21 @@ export function createPlayerView({ onRequestClose }) {
       ...chips(SUB_SIZES, sub.size, (value) => patchSubtitles({ size: value }))
     );
 
+    renderAudioChips();
+    // The track list comes from a native probe of the container, so it is read
+    // on demand — once per video, when the sheet is first opened.
+    if (item && !audioBusy && audioLoadedFor !== item.id) void readAudioTracks();
+
     updateVolumeUI();
   }
 
-  const SHEET_TITLES = { all: 'Playback', speed: 'Playback speed', subtitles: 'Subtitles' };
+  const SHEET_TITLES = { all: 'Playback', speed: 'Playback speed', audio: 'Audio track', subtitles: 'Subtitles' };
 
   function setSheetMode(mode) {
     sheetMode = SHEET_TITLES[mode] ? mode : 'all';
     dom.sheetTitle.textContent = SHEET_TITLES[sheetMode];
-    // The subtitle and speed buttons each open their own section; only the
-    // three-dot button shows the full sheet.
+    // The audio, subtitle and speed buttons each open their own section; only
+    // the three-dot button shows the full sheet.
     for (const group of dom.sheet.querySelectorAll('.setting-group')) {
       group.hidden = sheetMode !== 'all' && group.dataset.section !== sheetMode;
     }
@@ -1004,6 +1168,7 @@ export function createPlayerView({ onRequestClose }) {
     openSheet('subtitles');
     applySubtitleStyle();
   });
+  on(dom.audioButton, 'click', () => openSheet('audio'));
   on(dom.muteButton, 'click', () => {
     toggleMute();
     showControls();
@@ -1106,6 +1271,9 @@ export function createPlayerView({ onRequestClose }) {
       case 'KeyM':
         toggleMute();
         break;
+      case 'KeyA':
+        openSheet('audio');
+        break;
       case 'KeyF':
         dom.fitButton.click();
         break;
@@ -1202,6 +1370,7 @@ export function createPlayerView({ onRequestClose }) {
     }
     subtitles.unload();
     updateSubtitleState();
+    resetAudioTrack();
     clearTimeout(hideTimer);
     closeSheet();
     document.body.classList.remove('player-open');

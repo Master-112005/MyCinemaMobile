@@ -24,7 +24,7 @@ www/                     the whole app — plain ES modules, no bundler
     library.js           shelves, search, settings sheet
     player.js            playback, gestures, resume, subtitles
     core/                format, store, dom, icons, platform, toast, config, updates
-    media/               provider selection, posters, subtitles, IndexedDB
+    media/               provider selection, posters, subtitles, audio tracks, IndexedDB
 plugins/mycinema-media/  local Capacitor plugin (Android MediaStore bridge)
 android/                 generated Capacitor Android project, themed for MyCinema
 scripts/dev-server.mjs   zero-dependency static server with range support
@@ -203,6 +203,15 @@ and falls back to frame extraction.
 Subtitles are sidecar files: `.srt` and `.vtt` are parsed in `media/subtitles.js`
 and drawn into an overlay, so top/bottom placement and text size still work.
 
+Audio tracks are read from the container itself. `<video>` in the Android WebView
+always plays the first track and exposes no selection API, so the plugin lists
+the tracks with `MediaExtractor` (`listAudioTracks`) and, when another one is
+picked, remuxes just that track into a cache file (`prepareAudioTrack`). The web
+layer plays it through a hidden `<audio>` kept in sync with the muted picture
+(`media/audio-tracks.js`). AAC tracks come out as `.m4a`, Opus/Vorbis as `.webm`;
+other codecs are listed but marked unsupported, because MediaMuxer cannot carry
+them without transcoding.
+
 ## What is stored, and where
 
 All state is on the device in `localStorage`, namespaced `mycinema.*`:
@@ -229,8 +238,8 @@ auto-hiding chrome (3.2 s), a scrubbable timeline with buffer/fill/knob, ±10 s
 transport, double-tap zones, next/previous inside the current shelf, playback
 rate (0.5×–2×), a top-right volume bar with a mute tap and a "Volume above
 100%" switch that unlocks a Web Audio boost up to 150%, fit/fill, orientation
-lock, wake lock, sidecar subtitles and a resume pill that jumps back to the
-start.
+lock, wake lock, sidecar subtitles, an audio-track picker for multi-audio
+containers, and a resume pill that jumps back to the start.
 
 On Android, `content://` URIs are not playable in a WebView, so the plugin
 resolves an item to a file path served through Capacitor's local server
