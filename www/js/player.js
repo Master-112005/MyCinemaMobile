@@ -470,6 +470,25 @@ export function createPlayerView({ onRequestClose }) {
     if (queue.index > 0) goTo(queue.index - 1);
   }
 
+  /**
+   * Move through the shelf without the "restart first" convention of the
+   * previous button. Horizontal swipes use this so a swipe always changes
+   * video, while the transport buttons keep their usual behaviour.
+   */
+  function skipSwipe(direction) {
+    const target = queue.index + direction;
+    if (target < 0) {
+      setStatus('Start of shelf');
+      return;
+    }
+    if (target >= queue.items.length) {
+      setStatus('End of shelf');
+      return;
+    }
+    goTo(target);
+    setStatus(direction > 0 ? 'Next video' : 'Previous video', 1200);
+  }
+
   // ---------- timeline ----------
 
   function updateTimeline() {
@@ -506,13 +525,17 @@ export function createPlayerView({ onRequestClose }) {
     return target;
   }
 
-  let pendingSeek = 0;
+  let pendingSeek = -1;
   on(dom.seek, 'pointerdown', (event) => {
     if (!Number.isFinite(dom.video.duration)) return;
     seeking = true;
     wasPlayingBeforeScrub = !dom.video.paused;
     dom.seek.classList.add('is-scrubbing');
-    dom.seek.setPointerCapture?.(event.pointerId);
+    try {
+      dom.seek.setPointerCapture?.(event.pointerId);
+    } catch {
+      /* synthetic pointers and some WebViews cannot capture; dragging still works */
+    }
     seekFromPointer(event);
   });
 
@@ -526,8 +549,8 @@ export function createPlayerView({ onRequestClose }) {
     if (!seeking) return;
     seeking = false;
     dom.seek.classList.remove('is-scrubbing');
-    if (Number.isFinite(pendingSeek) && pendingSeek > 0) dom.video.currentTime = pendingSeek;
-    pendingSeek = 0;
+    if (Number.isFinite(pendingSeek) && pendingSeek >= 0) dom.video.currentTime = pendingSeek;
+    pendingSeek = -1;
     updateTimeline();
     if (wasPlayingBeforeScrub) void play();
     scheduleHide();
@@ -541,7 +564,7 @@ export function createPlayerView({ onRequestClose }) {
   //
   //   tap                         → show/hide the controls (or play/pause, per settings)
   //   double tap                  → ±10 s, on the half that was tapped
-  //   swipe right / left          → +10 s / −10 s
+  //   swipe right / left          -> next / previous video
   //   swipe up / down, far left   → brighter / dimmer picture
   //   swipe up / down, far right  → louder / quieter
   //   press & hold right          → keep playing, but at 2× until the finger lifts
@@ -557,7 +580,7 @@ export function createPlayerView({ onRequestClose }) {
   const HOLD_PAINT = 100; // ms between timeline refreshes while holding
 
   const SWIPE_SLOP = 14; // px a drag travels before it is classified
-  const SWIPE_SEEK = 52; // horizontal px a swipe needs to commit a ±10 s jump
+  const SWIPE_NAV = 52; // horizontal px a swipe needs to move to the next/previous video
   const EDGE_RATIO = 0.16; // far-left / far-right share of the stage that is an edge strip
   const EDGE_TRAVEL = 0.6; // fraction of the stage height for a full edge sweep
   const BRIGHTNESS_MIN = 0.3;
@@ -565,7 +588,7 @@ export function createPlayerView({ onRequestClose }) {
   const HUD_LINGER = 650; // ms the gesture readout lingers after the finger lifts
 
   let hold = null;
-  // Single finger tracked from touchdown; decides between swipe-seek, an edge
+  // Single finger tracked from touchdown; decides between swipe navigation, an edge
   // brightness/volume drag and the press & hold above.
   let swipe = null;
   let brightness = 1;
@@ -774,7 +797,7 @@ export function createPlayerView({ onRequestClose }) {
       startY: event.clientY,
       rectHeight: rect.height || 1,
       zone: stageZone(event),
-      // null until classified: 'seek' | 'brightness' | 'volume' | 'hold' | 'dead'
+      // null until classified: 'navigate' | 'brightness' | 'volume' | 'hold' | 'dead'
       mode: null,
       startBrightness: brightness,
       startVolume: volumeLevel
@@ -826,7 +849,7 @@ export function createPlayerView({ onRequestClose }) {
       dragEdgeTo(event.clientY);
       return;
     }
-    if (swipe.mode) return; // 'seek' (commits on release), 'hold' pending or 'dead'
+    if (swipe.mode) return; // 'navigate' (commits on release), 'hold' pending or 'dead'
 
     if (adx <= SWIPE_SLOP && ady <= SWIPE_SLOP) return;
 
@@ -840,7 +863,7 @@ export function createPlayerView({ onRequestClose }) {
       swipe.mode = swipe.zone;
       dragEdgeTo(event.clientY);
     } else if (adx > ady) {
-      swipe.mode = 'seek';
+      swipe.mode = 'navigate';
     } else {
       swipe.mode = 'dead';
     }
@@ -862,14 +885,13 @@ export function createPlayerView({ onRequestClose }) {
       hold = null;
     }
 
-    if (sw.mode === 'seek') {
-      // Any real drag is not a tap, even when it was too short to jump.
+    if (sw.mode === 'navigate') {
+      // Any real drag is not a tap, even when it was too short to change video.
       suppressTapUntil = performance.now() + 500;
       const dx = event.clientX - sw.startX;
-      if (Math.abs(dx) >= SWIPE_SEEK) {
-        const forward = dx > 0;
-        flash(forward ? dom.flashRight : dom.flashLeft);
-        seekBy(forward ? 10 : -10, { feedback: false });
+      if (Math.abs(dx) >= SWIPE_NAV) {
+        haptic('light');
+        skipSwipe(dx > 0 ? 1 : -1);
       }
       return;
     }

@@ -173,12 +173,12 @@ The top bar swaps to **Share** and **Delete** actions.
 | --- | --- |
 | Tap | Show or hide the controls (or play/pause, if *Tap to play or pause* is on) |
 | Double tap left / right | −10 s / +10 s |
-| Swipe left / right | −10 s / +10 s |
+| Swipe left / right | Next / previous video (swipe right = next, swipe left = previous) |
 | Swipe up / down on the far left | Brighter / dimmer picture |
 | Swipe up / down on the far right | Louder / quieter |
 | **Press and hold right** | Keep playing at **2×** until the finger lifts |
 | **Press and hold left** | Rewind the picture at **2×**, then continue from there |
-| Drag the timeline | Scrub, frame-accurate preview |
+| Drag the bottom timeline | Scrub: drag right moves forward, drag left moves back |
 | Vertical drag in the centre | Nothing — the player does not page away |
 
 The edge strips are the outer 16% of the screen on each side. Brightness is a
