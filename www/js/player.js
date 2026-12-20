@@ -1248,7 +1248,10 @@ export function createPlayerView({ onRequestClose }) {
       if (token !== audioReadToken || item !== target) return;
       audioTracks = result.tracks;
       audioTrackReason = result.reason;
-      audioLoadedFor = target.id;
+      // A failed probe (the file was not ready yet, a transient native error)
+      // must not be remembered as "done", or the picker would stay empty for
+      // the rest of this video. Leaving it unset retries on the next open.
+      audioLoadedFor = result.failed ? '' : target.id;
     } catch {
       if (token !== audioReadToken) return;
       audioTracks = [];
@@ -1316,7 +1319,13 @@ export function createPlayerView({ onRequestClose }) {
     const token = ++audioSwitchToken;
     // Remuxing a feature-length track takes a moment; say so instead of leaving
     // the chips greyed out with no explanation.
-    setStatus(`Preparing ${track.label}…`, 8000);
+    // Codecs the container cannot hold as they are (AC-3, DTS, ...) are
+    // converted on the device first, which takes longer than a plain copy.
+    const converts = !/mp4a|opus|vorbis/i.test(`${track.mime || ''}`);
+    setStatus(
+      converts ? `Converting ${track.label} · this can take a minute…` : `Preparing ${track.label}…`,
+      converts ? 60000 : 8000
+    );
     try {
       const url = await prepareAudioTrack(target, track.index);
       // The user may have moved to another video while the track was being

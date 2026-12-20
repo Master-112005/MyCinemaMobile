@@ -714,12 +714,16 @@ class MyCinemaMediaPlugin : Plugin() {
 
                 val format = extractor.getTrackFormat(trackIndex)
                 val mime = runCatching { format.getString(MediaFormat.KEY_MIME) }.getOrNull() ?: ""
+                // `outputFormat == null` means "decode and re-encode to AAC":
+                // AC-3, E-AC-3, DTS, FLAC, MP3 and (before Android 10)
+                // Opus/Vorbis cannot be stored by MediaMuxer as they are.
                 val (extension, outputFormat) = when {
                     mime == "audio/mp4a-latm" ->
                         "m4a" to MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
                     (mime == "audio/opus" || mime == "audio/vorbis") &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
                         "webm" to MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                    AudioTranscoder.hasDecoder(mime) -> "m4a" to null
                     else -> {
                         call.reject("this audio track cannot be separated on this device")
                         return@background
@@ -738,6 +742,26 @@ class MyCinemaMediaPlugin : Plugin() {
                 cleanupStaleParts()
                 val working = newPartFile(target)
                 partial = working
+
+                if (outputFormat == null) {
+                    // Extractor is only needed for the remux path; the
+                    // transcoder opens its own.
+                    extractor.release()
+                    try {
+                        AudioTranscoder.toAac(file, trackIndex, working)
+                    } catch (error: AudioTranscoder.TranscodeException) {
+                        call.reject(error.message ?: "this audio track could not be converted")
+                        return@background
+                    }
+                    if (working.length() <= 0L) {
+                        call.reject("this audio track could not be written")
+                        return@background
+                    }
+                    promoteCacheFile(working, target)
+                    completed = true
+                    call.resolve(JSObject().put("path", target.absolutePath))
+                    return@background
+                }
 
                 val out = MediaMuxer(working.absolutePath, outputFormat)
                 muxer = out
@@ -808,11 +832,14 @@ class MyCinemaMediaPlugin : Plugin() {
         return if (cached.isFile && cached.length() > 0L) cached.absolutePath else null
     }
 
-    /** Whether [mime] can survive a MediaMuxer remux into a playable container. */
+    /** Whether [mime] can be turned into a playable file: remuxed as is, or decoded and re-encoded to AAC. */
     private fun canSeparateAudio(mime: String): Boolean = when (mime) {
         "audio/mp4a-latm" -> true
-        "audio/opus", "audio/vorbis" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        else -> false
+        "audio/opus", "audio/vorbis" ->
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || AudioTranscoder.hasDecoder(mime)
+        // Anything else is decoded and re-encoded to AAC, which only needs a
+        // decoder for it on this device.
+        else -> AudioTranscoder.hasDecoder(mime)
     }
 
     private fun audioCacheFile(id: String, trackIndex: Int, extension: String): File {

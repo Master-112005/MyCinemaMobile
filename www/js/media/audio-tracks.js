@@ -37,15 +37,17 @@ function nativeAudioSource(target) {
 
 /**
  * Describe the audio tracks in one item.
- * Always resolves: `{ tracks, reason }`, where `reason` explains an empty list.
+ * Always resolves: `{ tracks, reason, failed }`, where `reason` explains an
+ * empty list and `failed` marks a probe that errored (worth retrying later),
+ * as opposed to a video that genuinely has no audio tracks.
  */
 export async function listAudioTracks(target) {
   const source = nativeAudioSource(target);
   if (!source) {
-    return { tracks: [], reason: 'Audio track selection is available in the Android app.' };
+    return { tracks: [], reason: 'Audio track selection is available in the Android app.', failed: false };
   }
   if (!source.uri && !source.path) {
-    return { tracks: [], reason: 'This video has no readable file to inspect.' };
+    return { tracks: [], reason: 'This video has no readable file to inspect.', failed: true };
   }
   try {
     const result = await source.api.listAudioTracks({
@@ -60,9 +62,13 @@ export async function listAudioTracks(target) {
           return Number.isInteger(index) && index >= 0;
         })
       : [];
-    return { tracks, reason: tracks.length ? '' : 'No audio tracks were found in this video.' };
+    return {
+      tracks,
+      reason: tracks.length ? '' : 'No audio tracks were found in this video.',
+      failed: false
+    };
   } catch {
-    return { tracks: [], reason: 'Could not read the audio tracks in this video.' };
+    return { tracks: [], reason: 'Could not read the audio tracks in this video.', failed: true };
   }
 }
 

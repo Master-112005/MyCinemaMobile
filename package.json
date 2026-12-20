@@ -13,7 +13,7 @@
     "open:android": "cap open android",
     "run:android": "cap run android",
     "captions:setup": "node scripts/fetch-sherpa.mjs",
-    "test": "node tests/captions/captions.test.mjs"
+    "test": "node tests/captions/captions.test.mjs && node tests/audio/audio-tracks.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",
