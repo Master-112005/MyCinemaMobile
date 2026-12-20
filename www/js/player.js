@@ -85,6 +85,7 @@ export function createPlayerView({ onRequestClose }) {
     fastSeek: $('#fastSeek'),
     fastSeekIcon: $('#fastSeekIcon'),
     fastSeekTime: $('#fastSeekTime'),
+    fastSeekTotal: $('#fastSeekTotal'),
     gestureHud: $('#gestureHud'),
     gestureHudIcon: $('#gestureHudIcon'),
     gestureHudFill: $('#gestureHudFill'),
@@ -119,6 +120,7 @@ export function createPlayerView({ onRequestClose }) {
   let lastSave = 0;
   let seeking = false;
   let wasPlayingBeforeScrub = false;
+  let scrubTime = -1; // pending horizontal-scrub position, -1 when not scrubbing
   let releaseWakeLock = null;
   let resumeTarget = null;
   let landscapeLocked = false;
@@ -470,32 +472,13 @@ export function createPlayerView({ onRequestClose }) {
     if (queue.index > 0) goTo(queue.index - 1);
   }
 
-  /**
-   * Move through the shelf without the "restart first" convention of the
-   * previous button. Horizontal swipes use this so a swipe always changes
-   * video, while the transport buttons keep their usual behaviour.
-   */
-  function skipSwipe(direction) {
-    const target = queue.index + direction;
-    if (target < 0) {
-      setStatus('Start of shelf');
-      return;
-    }
-    if (target >= queue.items.length) {
-      setStatus('End of shelf');
-      return;
-    }
-    goTo(target);
-    setStatus(direction > 0 ? 'Next video' : 'Previous video', 1200);
-  }
-
   // ---------- timeline ----------
 
   function updateTimeline() {
     const duration = Number(dom.video.duration) || 0;
     const current = Number(dom.video.currentTime) || 0;
 
-    if (!seeking) {
+    if (!seeking && scrubTime < 0) {
       dom.currentTime.textContent = timeText(current);
       dom.remainingTime.textContent = `-${timeText(Math.max(0, duration - current))}`;
       const percent = duration ? (current / duration) * 100 : 0;
@@ -564,7 +547,8 @@ export function createPlayerView({ onRequestClose }) {
   //
   //   tap                         → show/hide the controls (or play/pause, per settings)
   //   double tap                  → ±10 s, on the half that was tapped
-  //   swipe right / left          -> next / previous video
+  //   horizontal drag anywhere    → scrub proportionally through the timeline;
+  //                                 the selected position applies on release
   //   swipe up / down, far left   → brighter / dimmer picture
   //   swipe up / down, far right  → louder / quieter
   //   press & hold right          → keep playing, but at 2× until the finger lifts
@@ -580,7 +564,6 @@ export function createPlayerView({ onRequestClose }) {
   const HOLD_PAINT = 100; // ms between timeline refreshes while holding
 
   const SWIPE_SLOP = 14; // px a drag travels before it is classified
-  const SWIPE_NAV = 52; // horizontal px a swipe needs to move to the next/previous video
   const EDGE_RATIO = 0.16; // far-left / far-right share of the stage that is an edge strip
   const EDGE_TRAVEL = 0.6; // fraction of the stage height for a full edge sweep
   const BRIGHTNESS_MIN = 0.3;
@@ -588,8 +571,8 @@ export function createPlayerView({ onRequestClose }) {
   const HUD_LINGER = 650; // ms the gesture readout lingers after the finger lifts
 
   let hold = null;
-  // Single finger tracked from touchdown; decides between swipe navigation, an edge
-  // brightness/volume drag and the press & hold above.
+  // Single finger tracked from touchdown; decides between proportional timeline
+  // scrubbing, an edge brightness/volume drag and the press & hold above.
   let swipe = null;
   let brightness = 1;
   let suppressTapUntil = 0;
@@ -640,6 +623,46 @@ export function createPlayerView({ onRequestClose }) {
     }, linger);
   }
 
+  /**
+   * Live readout while dragging horizontally across the stage. The playhead
+   * itself is left alone until the finger lifts, so the preview stays smooth.
+   */
+  function paintScrubPreview(seconds, dx) {
+    const duration = Number(dom.video.duration) || 0;
+    const percent = duration ? clamp(seconds / duration, 0, 1) * 100 : 0;
+    dom.seekFill.style.width = `${percent}%`;
+    dom.seekKnob.style.left = `${percent}%`;
+    dom.currentTime.textContent = timeText(seconds);
+    dom.remainingTime.textContent = `-${timeText(Math.max(0, duration - seconds))}`;
+
+    dom.fastSeek.hidden = false;
+    dom.fastSeek.classList.add('is-scrub');
+    dom.fastSeek.dataset.dir = dx < 0 ? 'back' : 'forward';
+    dom.fastSeekIcon.innerHTML = icon(dx < 0 ? 'rewind' : 'fastForward');
+    dom.fastSeekTime.textContent = timeText(seconds);
+    dom.fastSeekTotal.textContent = `/ ${timeText(duration)}`;
+  }
+
+  function scrubTo(clientX) {
+    if (!swipe) return;
+    const duration = Number(dom.video.duration) || 0;
+    if (!duration) return;
+    // A full stage-width drag covers the whole timeline, so the reached
+    // position is proportional to finger movement in both directions.
+    const dx = clientX - swipe.startX;
+    const target = clamp(swipe.startTime + (dx / swipe.stageWidth) * duration, 0, duration);
+    swipe.targetTime = target;
+    scrubTime = target;
+    paintScrubPreview(target, dx);
+  }
+
+  function clearScrubPreview() {
+    scrubTime = -1;
+    dom.fastSeek.hidden = true;
+    dom.fastSeek.classList.remove('is-scrub');
+    dom.fastSeekTotal.textContent = '';
+  }
+
   function dragEdgeTo(clientY) {
     if (!swipe) return;
     // Upward drag increases, downward decreases. A full sweep is EDGE_TRAVEL
@@ -686,6 +709,8 @@ export function createPlayerView({ onRequestClose }) {
     dom.element.classList.add('is-holding');
     clearTimeout(statusTimer);
     dom.status.classList.remove('is-visible');
+    dom.fastSeek.classList.remove('is-scrub');
+    dom.fastSeekTotal.textContent = '';
     dom.fastSeek.hidden = false;
     dom.fastSeek.dataset.dir = hold.direction < 0 ? 'back' : 'forward';
     dom.fastSeekIcon.innerHTML = icon(hold.direction < 0 ? 'rewind' : 'fastForward');
@@ -784,6 +809,11 @@ export function createPlayerView({ onRequestClose }) {
     swipe = null;
     if (mode === 'volume') settings = patchSettings({ volume: volumeLevel });
     if (mode === 'brightness' || mode === 'volume') hideGestureHud(0);
+    if (mode === 'scrub') {
+      // Cancelled mid-drag: drop the preview and keep the original playhead.
+      clearScrubPreview();
+      updateTimeline();
+    }
   }
 
   on(dom.stage, 'pointerdown', (event) => {
@@ -795,12 +825,15 @@ export function createPlayerView({ onRequestClose }) {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
+      stageWidth: rect.width || 1,
       rectHeight: rect.height || 1,
       zone: stageZone(event),
-      // null until classified: 'navigate' | 'brightness' | 'volume' | 'hold' | 'dead'
+      // null until classified: 'scrub' | 'brightness' | 'volume' | 'hold' | 'dead'
       mode: null,
       startBrightness: brightness,
-      startVolume: volumeLevel
+      startVolume: volumeLevel,
+      startTime: Number(dom.video.currentTime) || 0,
+      targetTime: Number(dom.video.currentTime) || 0
     };
     try {
       dom.stage.setPointerCapture(event.pointerId);
@@ -849,7 +882,11 @@ export function createPlayerView({ onRequestClose }) {
       dragEdgeTo(event.clientY);
       return;
     }
-    if (swipe.mode) return; // 'navigate' (commits on release), 'hold' pending or 'dead'
+    if (swipe.mode === 'scrub') {
+      scrubTo(event.clientX);
+      return;
+    }
+    if (swipe.mode) return; // 'hold' pending or 'dead'
 
     if (adx <= SWIPE_SLOP && ady <= SWIPE_SLOP) return;
 
@@ -863,7 +900,13 @@ export function createPlayerView({ onRequestClose }) {
       swipe.mode = swipe.zone;
       dragEdgeTo(event.clientY);
     } else if (adx > ady) {
-      swipe.mode = 'navigate';
+      const duration = Number(dom.video.duration) || 0;
+      if (duration > 0) {
+        swipe.mode = 'scrub';
+        scrubTo(event.clientX);
+      } else {
+        swipe.mode = 'dead';
+      }
     } else {
       swipe.mode = 'dead';
     }
@@ -885,14 +928,17 @@ export function createPlayerView({ onRequestClose }) {
       hold = null;
     }
 
-    if (sw.mode === 'navigate') {
-      // Any real drag is not a tap, even when it was too short to change video.
+    if (sw.mode === 'scrub') {
+      // Any real drag is not a tap. Apply the chosen position only now.
       suppressTapUntil = performance.now() + 500;
-      const dx = event.clientX - sw.startX;
-      if (Math.abs(dx) >= SWIPE_NAV) {
+      const target = sw.targetTime;
+      const duration = Number(dom.video.duration) || 0;
+      clearScrubPreview();
+      if (duration > 0) {
+        dom.video.currentTime = clamp(target, 0, duration);
         haptic('light');
-        skipSwipe(dx > 0 ? 1 : -1);
       }
+      updateTimeline();
       return;
     }
 

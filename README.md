@@ -173,7 +173,7 @@ The top bar swaps to **Share** and **Delete** actions.
 | --- | --- |
 | Tap | Show or hide the controls (or play/pause, if *Tap to play or pause* is on) |
 | Double tap left / right | −10 s / +10 s |
-| Swipe left / right | Next / previous video (swipe right = next, swipe left = previous) |
+| Drag left / right anywhere on the video | Scrub proportionally: drag right advances, drag left rewinds; applies on release |
 | Swipe up / down on the far left | Brighter / dimmer picture |
 | Swipe up / down on the far right | Louder / quieter |
 | **Press and hold right** | Keep playing at **2×** until the finger lifts |
@@ -193,6 +193,13 @@ never jumps, it simply runs at 2× with sound (and returns to the speed chosen i
 at the same 2× rate. Holding right on an already-paused video scrubs forward
 frame by frame without starting playback. Either way the centre pill counts
 through the time. A hold never registers as a tap or a double tap.
+
+A horizontal drag across the video is proportional to the timeline: a full
+sweep of the stage width covers the whole duration, and the pill previews the
+selected position and total length while the finger moves. The seek is applied
+only when the finger lifts, clamped to the start and end of the video. Next and
+previous videos live on the transport buttons; the horizontal swipe no longer
+changes videos.
 
 ## Staying smooth
 

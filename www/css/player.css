@@ -275,6 +275,29 @@
   text-align: right;
 }
 
+.fast-seek-total {
+  display: none;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-dim);
+  margin-left: -6px;
+}
+
+/* During a horizontal scrub the same pill previews target / duration. */
+.fast-seek.is-scrub .fast-seek-rate {
+  display: none;
+}
+
+.fast-seek.is-scrub .fast-seek-time {
+  min-width: 0;
+  color: #fff;
+  text-align: left;
+}
+
+.fast-seek.is-scrub .fast-seek-total {
+  display: inline;
+}
+
 .fast-seek[data-dir="back"] .fast-seek-icon,
 .fast-seek[data-dir="back"] .fast-seek-rate {
   color: #ffd9a8;
