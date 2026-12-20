@@ -1,6 +1,6 @@
 {
   "name": "mycinema-mobile",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "MyCinema for mobile \u2014 a local video library and player. Nothing leaves the device.",
   "type": "module",
