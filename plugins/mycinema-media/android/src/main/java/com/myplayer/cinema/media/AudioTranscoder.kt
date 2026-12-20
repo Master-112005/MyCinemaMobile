@@ -23,9 +23,14 @@ import java.nio.ByteOrder
 object AudioTranscoder {
     class TranscodeException(message: String) : Exception(message)
 
-    private const val TIMEOUT_US = 10_000L
-    private const val MAX_STALLED_LOOPS = 600
+    // Zero-wait polling plus a 2 ms nap when nothing moved is much faster than
+    // blocking 10 ms in each of the four stages of the loop.
+    private const val TIMEOUT_US = 0L
+    private const val MAX_IDLE_MS = 15_000L
     private const val MAX_RUNTIME_MS = 15 * 60 * 1000L
+
+    /** The stretch of the video's timeline an output file covers, in seconds. */
+    data class Span(val startSec: Double, val endSec: Double)
 
     /** True when this device ships a decoder for [mime]. */
     fun hasDecoder(mime: String): Boolean = runCatching {
@@ -34,8 +39,22 @@ object AudioTranscoder {
         }
     }.getOrDefault(false)
 
-    /** Decode [trackIndex] of [path] and write AAC-in-MP4 to [output]. */
-    fun toAac(path: String, trackIndex: Int, output: File, isCancelled: () -> Boolean = { false }) {
+    /**
+     * Decode [trackIndex] of [path] and write AAC-in-MP4 to [output].
+     *
+     * With [startSec]/[endSec] only that window is converted (a quick preview
+     * so playback can begin at once). A window is [rebase]d so its file starts
+     * at zero; the returned [Span] says where it sits on the video's timeline.
+     */
+    fun toAac(
+        path: String,
+        trackIndex: Int,
+        output: File,
+        startSec: Double = 0.0,
+        endSec: Double = Double.POSITIVE_INFINITY,
+        rebase: Boolean = false,
+        isCancelled: () -> Boolean = { false }
+    ): Span {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
@@ -49,6 +68,10 @@ object AudioTranscoder {
                 throw TranscodeException("no such audio track")
             }
             extractor.selectTrack(trackIndex)
+            if (startSec > 0.0) {
+                extractor.seekTo((startSec * 1_000_000).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+            val endUs = if (endSec.isFinite()) (endSec * 1_000_000).toLong() else Long.MAX_VALUE
             val inFormat = extractor.getTrackFormat(trackIndex)
             val mime = inFormat.getString(MediaFormat.KEY_MIME)
                 ?: throw TranscodeException("Unknown audio format")
@@ -80,7 +103,7 @@ object AudioTranscoder {
             val decoderInfo = MediaCodec.BufferInfo()
             val encoderInfo = MediaCodec.BufferInfo()
             val started = System.currentTimeMillis()
-            var stalled = 0
+            var lastProgress = started
 
             fun readLayout(format: MediaFormat) {
                 sourceChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
@@ -130,7 +153,7 @@ object AudioTranscoder {
                     if (index >= 0) {
                         val buffer = decoder.getInputBuffer(index)!!
                         val size = extractor.readSampleData(buffer, 0)
-                        if (size < 0) {
+                        if (size < 0 || extractor.sampleTime > endUs) {
                             decoder.queueInputBuffer(
                                 index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
                             )
@@ -187,7 +210,7 @@ object AudioTranscoder {
                             if (count > 0) {
                                 buffer.asShortBuffer().put(block, pendingPos, count)
                             }
-                            val ptsUs = firstPtsUs.coerceAtLeast(0L) + framesFed * 1_000_000L / sampleRate
+                            val ptsUs = ptsBase(rebase, firstPtsUs) + framesFed * 1_000_000L / sampleRate
                             activeEncoder.queueInputBuffer(index, 0, count * 2, ptsUs, 0)
                             framesFed += count / outChannels
                             pendingPos += count
@@ -197,7 +220,7 @@ object AudioTranscoder {
                     } else if (decoderDone) {
                         val index = activeEncoder.dequeueInputBuffer(TIMEOUT_US)
                         if (index >= 0) {
-                            val ptsUs = firstPtsUs.coerceAtLeast(0L) + framesFed * 1_000_000L / sampleRate
+                            val ptsUs = ptsBase(rebase, firstPtsUs) + framesFed * 1_000_000L / sampleRate
                             activeEncoder.queueInputBuffer(
                                 index, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM
                             )
@@ -242,15 +265,20 @@ object AudioTranscoder {
                 }
 
                 if (progressed) {
-                    stalled = 0
-                } else if (++stalled > MAX_STALLED_LOOPS) {
-                    throw TranscodeException("This audio track could not be converted")
+                    lastProgress = System.currentTimeMillis()
+                } else {
+                    if (System.currentTimeMillis() - lastProgress > MAX_IDLE_MS) {
+                        throw TranscodeException("This audio track could not be converted")
+                    }
+                    Thread.sleep(2)
                 }
             }
 
             if (!muxerStarted) throw TranscodeException("This audio track produced no sound")
             muxer!!.stop()
             muxerStarted = false
+            val begin = firstPtsUs.coerceAtLeast(0L) / 1_000_000.0
+            return Span(begin, begin + framesFed.toDouble() / sampleRate.coerceAtLeast(1))
         } catch (error: TranscodeException) {
             throw error
         } catch (error: Exception) {
@@ -265,6 +293,9 @@ object AudioTranscoder {
             runCatching { extractor.release() }
         }
     }
+
+    private fun ptsBase(rebase: Boolean, firstPtsUs: Long): Long =
+        if (rebase) 0L else firstPtsUs.coerceAtLeast(0L)
 
     /**
      * Interleaved 16-bit PCM in [outChannels] channels. Surround is folded down

@@ -9,7 +9,7 @@ class Emitter {
   emit(t) { for (const f of [...(this.#h[t] || [])]) f({ type: t }); }
 }
 class FakeAudio extends Emitter {
-  constructor() { super(); this.readyState = 0; this.paused = true; this.currentTime = 0; this.duration = 100;
+  constructor() { super(); this.readyState = 0; this.paused = true; this.currentTime = 0; this.duration = 10000;
     this.volume = 1; this.playbackRate = 1; this.attrs = {}; this.failSrc = new Set(); this.plays = 0; }
   setAttribute(k, v) { this.attrs[k] = v; }
   getAttribute(k) { return this.attrs[k] ?? null; }
@@ -34,7 +34,9 @@ globalThis.window = {
     Plugins: { MyCinemaMedia: {
       listAudioTracks: async (a) => { calls.push(['list', a]); if (globalThis.listFails) throw new Error('x');
         return { tracks: [{ index: 1, mime: 'audio/ac3' }, { index: 2, mime: 'audio/mp4a-latm' }, { index: -1 }] }; },
-      prepareAudioTrack: async (a) => { calls.push(['prep', a]); return { path: `/cache/a_${a.trackIndex}.m4a` }; }
+      prepareAudioTrack: async (a) => { calls.push(['prep', a]);
+        if (a.startSec != null) return { path: `/cache/w_${a.trackIndex}.m4a`, startSec: a.startSec - 1.5, endSec: a.startSec + a.windowSec, partial: true };
+        return { path: `/cache/a_${a.trackIndex}.m4a`, startSec: 0, partial: false }; }
     } }
   }
 };
@@ -59,8 +61,21 @@ await test('listAudioTracks marks a native error as failed (so the UI retries)',
 });
 
 await test('prepareAudioTrack returns a capacitor file url', async () => {
-  const url = await prepareAudioTrack({ id: 1, uri: 'content://x' }, 2);
-  assert.equal(url, 'https://localhost/_capacitor_file_/cache/a_2.m4a');
+  const r = await prepareAudioTrack({ id: 1, uri: 'content://x' }, 2);
+  assert.equal(r.url, 'https://localhost/_capacitor_file_/cache/a_2.m4a');
+  assert.equal(r.startSec, 0);
+  assert.equal(r.endSec, Infinity);
+  assert.equal(r.partial, false);
+  assert.equal(calls.at(-1)[1].startSec, undefined);
+});
+
+await test('a window request sends startSec/windowSec and reports its span', async () => {
+  const r = await prepareAudioTrack({ id: 1, uri: 'content://x' }, 2, { startSec: 100, windowSec: 90 });
+  assert.equal(calls.at(-1)[1].startSec, 100);
+  assert.equal(calls.at(-1)[1].windowSec, 90);
+  assert.equal(r.partial, true);
+  assert.equal(r.startSec, 98.5);
+  assert.equal(r.endSec, 190);
 });
 
 await test('switching while playing mutes the picture and plays the track', async () => {
@@ -103,6 +118,57 @@ await test('release restores the container audio', async () => {
   alt.release();
   assert.equal(video.muted, false);
   assert.equal(alt.active, false);
+});
+
+await test('a window loaded mid-video plays at the right file position', async () => {
+  const video = new FakeVideo(); video.paused = false; video.currentTime = 120;
+  const alt = new AlternateAudio(video, {});
+  await alt.load('w.m4a', { index: 2 }, { offset: 100, end: 190 });
+  assert.equal(audioEl.currentTime, 20);
+  assert.equal(audioEl.paused, false);
+  assert.equal(alt.covers(150), true);
+  assert.equal(alt.covers(300), false);
+  assert.equal(video.muted, true);
+  alt.release();
+});
+
+await test('seeking outside the window silences the track and asks for another', async () => {
+  const video = new FakeVideo(); video.paused = false; video.currentTime = 120;
+  const asked = [];
+  const alt = new AlternateAudio(video, { onNeedAudio: (t) => asked.push(t) });
+  await alt.load('w.m4a', { index: 2 }, { offset: 100, end: 190 });
+  video.currentTime = 400; video.emit('seeking');
+  assert.equal(audioEl.paused, true);
+  assert.deepEqual(asked, [400]);
+  video.emit('seeked');           // throttled: no second request right away
+  assert.equal(asked.length, 1);
+  // the new window arrives and takes over
+  await alt.load('w2.m4a', { index: 2 }, { offset: 398, end: 488 });
+  assert.equal(audioEl.currentTime, 2);
+  assert.equal(audioEl.paused, false);
+  alt.release();
+});
+
+await test('seeking inside the window just moves the audio', async () => {
+  const video = new FakeVideo(); video.paused = false; video.currentTime = 120;
+  const asked = [];
+  const alt = new AlternateAudio(video, { onNeedAudio: (t) => asked.push(t) });
+  await alt.load('w.m4a', { index: 2 }, { offset: 100, end: 190 });
+  video.currentTime = 150; video.emit('seeking');
+  assert.equal(audioEl.currentTime, 50);
+  assert.equal(asked.length, 0);
+  alt.release();
+});
+
+await test('swapping in the full track keeps the position', async () => {
+  const video = new FakeVideo(); video.paused = false; video.currentTime = 130;
+  const alt = new AlternateAudio(video, {});
+  await alt.load('w.m4a', { index: 2 }, { offset: 100, end: 190 });
+  await alt.load('full.m4a', { index: 2 }, { offset: 0, end: Infinity });
+  assert.equal(audioEl.currentTime, 130);
+  assert.equal(alt.covers(5000), true);
+  assert.equal(video.muted, true);
+  alt.release();
 });
 
 console.log(`\n${n} audio-track tests passed`);

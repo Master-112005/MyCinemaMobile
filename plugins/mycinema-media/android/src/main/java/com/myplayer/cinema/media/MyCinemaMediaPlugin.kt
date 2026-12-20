@@ -690,6 +690,11 @@ class MyCinemaMediaPlugin : Plugin() {
             call.reject("trackIndex is required")
             return
         }
+        // With `startSec` only a short window around the playhead is prepared,
+        // which takes a moment, so the new audio can start right away while
+        // the full track is prepared by a second call.
+        val startSec = call.getDouble("startSec")?.takeIf { it.isFinite() && it >= 0.0 }
+        val windowSec = (call.getDouble("windowSec") ?: 90.0).coerceIn(10.0, 600.0)
 
         background {
             try {
@@ -731,24 +736,44 @@ class MyCinemaMediaPlugin : Plugin() {
                     return@background
                 }
 
-                // Previously prepared? Either flavour of cache file is reusable.
+                // A finished full track always wins, even for a window request.
                 for (ext in arrayOf("m4a", "webm")) {
                     val cached = audioCacheFile(id, trackIndex, ext)
                     if (cached.isFile && cached.length() > 0L) {
-                        call.resolve(JSObject().put("path", cached.absolutePath))
+                        call.resolve(
+                            JSObject()
+                                .put("path", cached.absolutePath)
+                                .put("startSec", 0.0)
+                                .put("partial", false)
+                        )
                         return@background
                     }
                 }
                 cleanupStaleParts()
 
+                val window = startSec != null
+                val answer = { target: File, span: AudioTranscoder.Span? ->
+                    val result = JSObject().put("path", target.absolutePath)
+                    if (window && span != null) {
+                        result.put("startSec", span.startSec)
+                        result.put("endSec", span.endSec)
+                        result.put("partial", true)
+                        trimAudioWindows(id, trackIndex, target)
+                    } else {
+                        result.put("startSec", 0.0)
+                        result.put("partial", false)
+                    }
+                    call.resolve(result)
+                }
+
                 // 1. Fast path: copy the samples untouched (AAC, Opus, Vorbis).
                 var remuxError: Exception? = null
                 if (remuxFormat != null) {
                     val ext = if (remuxFormat == MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM) "webm" else "m4a"
-                    val target = audioCacheFile(id, trackIndex, ext)
+                    val target = if (window) audioWindowFile(id, trackIndex, ext) else audioCacheFile(id, trackIndex, ext)
                     try {
-                        remuxAudio(file, trackIndex, remuxFormat, target)
-                        call.resolve(JSObject().put("path", target.absolutePath))
+                        val span = remuxAudio(file, trackIndex, remuxFormat, target, startSec, windowSec)
+                        answer(target, span)
                         return@background
                     } catch (error: Exception) {
                         remuxError = error
@@ -758,13 +783,22 @@ class MyCinemaMediaPlugin : Plugin() {
                 // 2. Decode and re-encode to AAC. Used for codecs MediaMuxer cannot
                 //    store, and as a fallback when a plain copy fails on this device.
                 if (canConvert) {
-                    val target = audioCacheFile(id, trackIndex, "m4a")
+                    val target = if (window) audioWindowFile(id, trackIndex, "m4a") else audioCacheFile(id, trackIndex, "m4a")
                     val working = newPartFile(target)
                     try {
-                        AudioTranscoder.toAac(file, trackIndex, working)
+                        val span = if (window) {
+                            AudioTranscoder.toAac(
+                                file, trackIndex, working,
+                                startSec = startSec ?: 0.0,
+                                endSec = (startSec ?: 0.0) + windowSec,
+                                rebase = true
+                            )
+                        } else {
+                            AudioTranscoder.toAac(file, trackIndex, working)
+                        }
                         if (working.length() <= 0L) throw IllegalStateException("empty output")
                         promoteCacheFile(working, target)
-                        call.resolve(JSObject().put("path", target.absolutePath))
+                        answer(target, span)
                     } catch (error: Exception) {
                         runCatching { working.delete() }
                         call.reject(describeAudioError("could not convert this audio track", error, remuxError))
@@ -779,8 +813,19 @@ class MyCinemaMediaPlugin : Plugin() {
         }
     }
 
-    /** Copy one track's samples into [target] without re-encoding. Throws on any failure. */
-    private fun remuxAudio(file: String, trackIndex: Int, outputFormat: Int, target: File) {
+    /**
+     * Copy one track's samples into [target] without re-encoding. Throws on any
+     * failure. With [startSec] only a window is copied and its timestamps are
+     * moved to start at zero; the returned span says where it sits in the video.
+     */
+    private fun remuxAudio(
+        file: String,
+        trackIndex: Int,
+        outputFormat: Int,
+        target: File,
+        startSec: Double?,
+        windowSec: Double
+    ): AudioTranscoder.Span? {
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
         var started = false
@@ -792,6 +837,12 @@ class MyCinemaMediaPlugin : Plugin() {
             val out = MediaMuxer(working.absolutePath, outputFormat)
             muxer = out
             extractor.selectTrack(trackIndex)
+            val window = startSec != null
+            val startUs = ((startSec ?: 0.0) * 1_000_000).toLong()
+            val endUs = if (window) startUs + (windowSec * 1_000_000).toLong() else Long.MAX_VALUE
+            if (window && startUs > 0L) {
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
             val outTrack = out.addTrack(format)
             out.start()
             started = true
@@ -803,12 +854,18 @@ class MyCinemaMediaPlugin : Plugin() {
             val buffer = ByteBuffer.allocateDirect(capacity)
             val info = MediaCodec.BufferInfo()
             var lastUs = 0L
+            var firstRawUs = -1L
+            var lastRawUs = 0L
             while (true) {
                 buffer.clear()
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
+                val rawUs = extractor.sampleTime.coerceAtLeast(0L)
+                if (rawUs > endUs) break
+                if (firstRawUs < 0L) firstRawUs = rawUs
+                lastRawUs = rawUs
                 // Muxers reject timestamps that go backwards.
-                val time = maxOf(extractor.sampleTime, lastUs)
+                val time = maxOf(if (window) rawUs - firstRawUs else rawUs, lastUs)
                 lastUs = time
                 info.set(
                     0,
@@ -828,14 +885,43 @@ class MyCinemaMediaPlugin : Plugin() {
 
             out.stop()
             started = false
-            if (working.length() <= 0L) throw IllegalStateException("empty output")
+            if (working.length() <= 0L || firstRawUs < 0L) throw IllegalStateException("empty output")
             promoteCacheFile(working, target)
             completed = true
+            return if (window) {
+                AudioTranscoder.Span(firstRawUs / 1_000_000.0, lastRawUs / 1_000_000.0)
+            } else {
+                null
+            }
         } finally {
             runCatching { if (started) muxer?.stop() }
             runCatching { muxer?.release() }
             runCatching { extractor.release() }
             if (!completed) runCatching { working.delete() }
+        }
+    }
+
+    /** A short-lived file for one playhead window of a track. */
+    private fun audioWindowFile(id: String, trackIndex: Int, extension: String): File =
+        File(streamCache, "${audioWindowPrefix(id, trackIndex)}${System.nanoTime()}.$extension")
+
+    private fun audioWindowPrefix(id: String, trackIndex: Int): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$id#$trackIndex".toByteArray())
+            .take(8)
+            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+        return "w_${digest}_"
+    }
+
+    /** Keep the newest few windows of this track (the one in use is [keep]). */
+    private fun trimAudioWindows(id: String, trackIndex: Int, keep: File) {
+        val prefix = audioWindowPrefix(id, trackIndex)
+        runCatching {
+            streamCache.listFiles()
+                ?.filter { it.isFile && it.name.startsWith(prefix) && it != keep && !it.name.endsWith(".part") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(2)
+                ?.forEach { it.delete() }
         }
     }
 

@@ -73,10 +73,16 @@ export async function listAudioTracks(target) {
 }
 
 /**
- * Copy `trackIndex` out of the container and return a URL the WebView can play.
+ * Copy `trackIndex` out of the container and describe a file the WebView can
+ * play: `{ url, startSec, endSec, partial }`.
+ *
+ * With `{ startSec, windowSec }` only a short window around that time is
+ * prepared (fast), `partial` is true, and the file covers video time
+ * `startSec..endSec`. Without it the whole track is prepared (slow for long
+ * videos) and `startSec` is 0 and `endSec` is Infinity.
  * Rejects with a human-readable message when the codec cannot be separated.
  */
-export async function prepareAudioTrack(target, trackIndex) {
+export async function prepareAudioTrack(target, trackIndex, { startSec, windowSec } = {}) {
   const source = nativeAudioSource(target);
   if (!source) throw new Error('Audio track selection is available in the Android app.');
   if (!source.uri && !source.path) {
@@ -86,11 +92,20 @@ export async function prepareAudioTrack(target, trackIndex) {
     id: source.id,
     uri: source.uri,
     path: source.path,
-    trackIndex
+    trackIndex,
+    ...(Number.isFinite(startSec) ? { startSec: Math.max(0, startSec) } : {}),
+    ...(Number.isFinite(startSec) && Number.isFinite(windowSec) ? { windowSec } : {})
   });
   const url = result?.url || convertFileSrc(result?.path);
   if (!url) throw new Error('Could not open that audio track');
-  return url;
+  const begin = Number(result?.startSec);
+  const end = result?.endSec == null ? NaN : Number(result.endSec);
+  return {
+    url,
+    startSec: Number.isFinite(begin) ? begin : 0,
+    endSec: Number.isFinite(end) ? end : Infinity,
+    partial: Boolean(result?.partial)
+  };
 }
 
 /**
@@ -115,9 +130,15 @@ export class AlternateAudio {
   #cancelWait = null;
   #lastPlayAttempt = 0;
   #stalled = false;
+  // The file may cover only part of the video: audio time = video time - offset.
+  #offset = 0;
+  #end = Infinity;
+  #onNeed;
+  #lastNeed = -Infinity;
 
-  constructor(video, { getVolume, onError } = {}) {
+  constructor(video, { getVolume, onError, onNeedAudio } = {}) {
     this.#video = video;
+    this.#onNeed = typeof onNeedAudio === 'function' ? onNeedAudio : () => {};
     this.#getVolume = typeof getVolume === 'function' ? getVolume : () => 100;
     this.#onError = typeof onError === 'function' ? onError : () => {};
 
@@ -158,15 +179,27 @@ export class AlternateAudio {
     return this.#track;
   }
 
-  /** Point the hidden element at a prepared track and start following. */
-  async load(url, track) {
+  /** True when the loaded file has sound for video time `seconds`. */
+  covers(seconds) {
+    const t = Number(seconds) || 0;
+    return t >= this.#offset - 0.25 && t < this.#end - 0.2;
+  }
+
+  /**
+   * Point the hidden element at a prepared track and start following.
+   * `offset`/`end` say which stretch of the video the file covers (a quick
+   * window starts mid-video); a whole track covers everything.
+   */
+  async load(url, track, { offset = 0, end = Infinity } = {}) {
     if (!url) throw new Error('Could not open that audio track');
     const audio = this.#audio;
     const token = ++this.#loadToken;
     this.#cancelWait?.();
     this.#loading = true;
     // Keep the current track's identity so a failed switch can restore it.
-    const previous = this.#track ? { track: this.#track, url: this.#url } : null;
+    const previous = this.#track
+      ? { track: this.#track, url: this.#url, offset: this.#offset, end: this.#end }
+      : null;
 
     try {
       try {
@@ -180,14 +213,20 @@ export class AlternateAudio {
 
       this.#track = track || { url };
       this.#url = url;
-      this.#seekAudio(Number(this.#video.currentTime) || 0);
+      this.#offset = Number.isFinite(Number(offset)) ? Number(offset) : 0;
+      this.#end = Number.isFinite(Number(end)) ? Number(end) : Infinity;
+      const here = Number(this.#video.currentTime) || 0;
+      const covered = this.covers(here);
+      if (covered) this.#seekAudio(here);
       this.#applyRate();
       this.#stalled = false;
       this.applyVolume();
 
       if (!this.#video.paused && !this.#video.ended) {
         try {
-          await audio.play();
+          // Outside the file's range there is nothing to play yet; the sync
+          // timer asks for the right window and starts it when it arrives.
+          if (covered) await audio.play();
         } catch {
           // A pause while the promise settles is harmless; a real refusal is not.
           if (!this.#video.paused && !this.#video.ended) {
@@ -231,6 +270,8 @@ export class AlternateAudio {
     const audio = this.#audio;
     this.#track = null;
     this.#url = '';
+    this.#offset = 0;
+    this.#end = Infinity;
     try {
       audio.pause();
     } catch {
@@ -370,6 +411,8 @@ export class AlternateAudio {
       if (token !== this.#loadToken) return false;
       this.#track = previous.track;
       this.#url = previous.url;
+      this.#offset = previous.offset;
+      this.#end = previous.end;
       this.#seekAudio(Number(this.#video.currentTime) || 0);
       this.#applyRate();
       this.#video.muted = true;
@@ -404,8 +447,9 @@ export class AlternateAudio {
     this.#timer = 0;
   }
 
+  /** Move the element to the file position matching video time `seconds`. */
   #seekAudio(seconds) {
-    const value = Math.max(0, Number(seconds) || 0);
+    const value = Math.max(0, (Number(seconds) || 0) - this.#offset);
     try {
       const duration = Number(this.#audio.duration);
       this.#audio.currentTime =
@@ -480,7 +524,26 @@ export class AlternateAudio {
   /** Re-align immediately after a seek (scrubbing included). */
   #follow() {
     if (!this.#track || this.#loading) return;
-    this.#seekAudio(Number(this.#video.currentTime) || 0);
+    const here = Number(this.#video.currentTime) || 0;
+    if (!this.covers(here)) {
+      this.#silence(here);
+      return;
+    }
+    this.#seekAudio(here);
+    if (!this.#video.paused && !this.#video.ended && !this.#stalled) this.#sync(true);
+  }
+
+  /** The playhead left the loaded window: hush the track and ask for another. */
+  #silence(here) {
+    try {
+      this.#audio.pause();
+    } catch {
+      /* ignore */
+    }
+    const now = performance.now();
+    if (now - this.#lastNeed < 1000) return;
+    this.#lastNeed = now;
+    this.#onNeed(here);
   }
 
   #sync(force = false) {
@@ -491,11 +554,16 @@ export class AlternateAudio {
     // Re-seeking a track that is still buffering only makes it stall longer.
     if (audio.readyState < 2 && !force) return;
     const target = Number(video.currentTime) || 0;
-    const drift = Math.abs((audio.currentTime || 0) - target);
+    if (!this.covers(target)) {
+      this.#silence(target);
+      return;
+    }
+    const drift = Math.abs((audio.currentTime || 0) + this.#offset - target);
     if (force || drift > MAX_DRIFT) this.#seekAudio(target);
 
     const duration = Number(audio.duration);
-    const pastTrackEnd = Number.isFinite(duration) && duration > 0 && target >= duration - 0.05;
+    const pastTrackEnd =
+      Number.isFinite(duration) && duration > 0 && target - this.#offset >= duration - 0.05;
     if ((audio.paused || audio.ended) && !pastTrackEnd) {
       // The system can pause a background element (audio focus changes, a
       // transient error). Bring it back, but never more than once every 2 s

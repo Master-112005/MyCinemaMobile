@@ -117,6 +117,9 @@ export function createPlayerView({ onRequestClose }) {
   // one is carried by a hidden <audio> element kept in step with the picture.
   const altAudio = new AlternateAudio(dom.video, {
     getVolume: () => (muted ? 0 : volumeLevel),
+    // Until the whole track is ready only a window of it is loaded; seeking or
+    // playing past that window asks for the part around the playhead.
+    onNeedAudio: (time) => void fetchAudioSegment(time),
     onError: () => {
       // A live alternate track failed (audio focus loss, transient error, or a
       // source that vanished). Fall back to the container's default audio
@@ -170,6 +173,12 @@ export function createPlayerView({ onRequestClose }) {
   let audioBusy = false;
   let audioReadToken = 0;
   let audioSwitchToken = 0;
+  // Starting a track prepares ~90 s around the playhead first (about a second)
+  // so the sound changes at once; the whole track is finished in the background.
+  const AUDIO_WINDOW_SECONDS = 90;
+  let audioFull = false;
+  let segmentBusy = false;
+  let segmentFailures = 0;
   let audioLoadedFor = '';
   let selectedAudioTrack = null;
 
@@ -1222,6 +1231,9 @@ export function createPlayerView({ onRequestClose }) {
   function resetAudioTrack({ keepList = false } = {}) {
     altAudio.release();
     selectedAudioTrack = null;
+    audioFull = false;
+    segmentBusy = false;
+    segmentFailures = 0;
     if (!keepList) {
       audioTracks = [];
       audioTrackReason = '';
@@ -1317,25 +1329,35 @@ export function createPlayerView({ onRequestClose }) {
     updateAudioState();
     const target = item;
     const token = ++audioSwitchToken;
-    // Remuxing a feature-length track takes a moment; say so instead of leaving
-    // the chips greyed out with no explanation.
-    // Codecs the container cannot hold as they are (AC-3, DTS, ...) are
-    // converted on the device first, which takes longer than a plain copy.
-    const converts = !/mp4a|opus|vorbis/i.test(`${track.mime || ''}`);
-    setStatus(
-      converts ? `Converting ${track.label} · this can take a minute…` : `Preparing ${track.label}…`,
-      converts ? 60000 : 8000
-    );
+    setStatus(`Preparing ${track.label}…`, 8000);
     try {
-      const url = await prepareAudioTrack(target, track.index);
+      // Quick window first. If a device cannot do windows, fall back to
+      // preparing the whole track as before.
+      const startAt = Number(dom.video.currentTime) || 0;
+      let prepared;
+      try {
+        prepared = await prepareAudioTrack(target, track.index, {
+          startSec: startAt,
+          windowSec: AUDIO_WINDOW_SECONDS
+        });
+      } catch {
+        if (token !== audioSwitchToken || item !== target) return;
+        prepared = await prepareAudioTrack(target, track.index);
+      }
       // The user may have moved to another video while the track was being
       // extracted; that new video owns the sound now.
       if (token !== audioSwitchToken || item !== target) return;
-      await altAudio.load(url, track);
+      await altAudio.load(prepared.url, track, {
+        offset: prepared.startSec,
+        end: prepared.endSec
+      });
       if (token !== audioSwitchToken || item !== target) return;
       selectedAudioTrack = track;
+      audioFull = !prepared.partial;
+      segmentFailures = 0;
       setStatus(`Audio: ${track.label}`, 2200);
       void startLiveCaptions({ fresh: true });
+      if (prepared.partial) void finishAudioTrack(target, track, token);
     } catch (error) {
       // A stale switch must not touch the new video's audio state.
       if (token !== audioSwitchToken || item !== target) return;
@@ -1355,6 +1377,45 @@ export function createPlayerView({ onRequestClose }) {
         renderAudioChips();
         updateAudioState();
       }
+    }
+  }
+
+  // Prepare the whole track behind the quick window, then swap it in.
+  async function finishAudioTrack(target, track, token) {
+    try {
+      const full = await prepareAudioTrack(target, track.index);
+      if (token !== audioSwitchToken || item !== target || selectedAudioTrack !== track) return;
+      await altAudio.load(full.url, track, { offset: full.startSec, end: full.endSec });
+      if (token === audioSwitchToken && item === target) audioFull = true;
+    } catch {
+      // The window keeps playing and more windows are fetched as needed.
+      if (token === audioSwitchToken && item === target && selectedAudioTrack === track && !altAudio.active) {
+        resetAudioTrack({ keepList: true });
+        renderAudioChips();
+        setStatus('Audio track failed · switched back to default', 2800);
+      }
+    }
+  }
+
+  // The playhead left the loaded window (a seek, or playback ran past it).
+  async function fetchAudioSegment(time) {
+    const track = selectedAudioTrack;
+    const target = item;
+    const token = audioSwitchToken;
+    if (!track || !target || audioFull || segmentBusy || segmentFailures >= 3) return;
+    segmentBusy = true;
+    try {
+      const seg = await prepareAudioTrack(target, track.index, {
+        startSec: Math.max(0, (Number(time) || 0) - 2),
+        windowSec: AUDIO_WINDOW_SECONDS
+      });
+      if (token !== audioSwitchToken || item !== target || selectedAudioTrack !== track || audioFull) return;
+      await altAudio.load(seg.url, track, { offset: seg.startSec, end: seg.endSec });
+      segmentFailures = 0;
+    } catch {
+      segmentFailures += 1;
+    } finally {
+      segmentBusy = false;
     }
   }
 
