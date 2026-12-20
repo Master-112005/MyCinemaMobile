@@ -692,11 +692,6 @@ class MyCinemaMediaPlugin : Plugin() {
         }
 
         background {
-            val extractor = MediaExtractor()
-            var muxer: MediaMuxer? = null
-            var started = false
-            var partial: File? = null
-            var completed = false
             try {
                 val file = resolveMediaFile(
                     call.getString("path"),
@@ -706,116 +701,149 @@ class MyCinemaMediaPlugin : Plugin() {
                     call.reject("this video has not been prepared for playback yet")
                     return@background
                 }
-                extractor.setDataSource(file)
-                if (trackIndex < 0 || trackIndex >= extractor.trackCount) {
-                    call.reject("no such audio track")
-                    return@background
+
+                var mime = ""
+                val probe = MediaExtractor()
+                try {
+                    probe.setDataSource(file)
+                    if (trackIndex < 0 || trackIndex >= probe.trackCount) {
+                        call.reject("no such audio track")
+                        return@background
+                    }
+                    mime = runCatching {
+                        probe.getTrackFormat(trackIndex).getString(MediaFormat.KEY_MIME)
+                    }.getOrNull() ?: ""
+                } finally {
+                    runCatching { probe.release() }
                 }
 
-                val format = extractor.getTrackFormat(trackIndex)
-                val mime = runCatching { format.getString(MediaFormat.KEY_MIME) }.getOrNull() ?: ""
-                // `outputFormat == null` means "decode and re-encode to AAC":
-                // AC-3, E-AC-3, DTS, FLAC, MP3 and (before Android 10)
-                // Opus/Vorbis cannot be stored by MediaMuxer as they are.
-                val (extension, outputFormat) = when {
-                    mime == "audio/mp4a-latm" ->
-                        "m4a" to MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                val id = call.getString("id") ?: file
+                val remuxFormat = when {
+                    mime == "audio/mp4a-latm" -> MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
                     (mime == "audio/opus" || mime == "audio/vorbis") &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-                        "webm" to MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
-                    AudioTranscoder.hasDecoder(mime) -> "m4a" to null
-                    else -> {
-                        call.reject("this audio track cannot be separated on this device")
-                        return@background
-                    }
+                        MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                    else -> null
                 }
-
-                val target = audioCacheFile(call.getString("id") ?: file, trackIndex, extension)
-                if (target.isFile && target.length() > 0L) {
-                    call.resolve(JSObject().put("path", target.absolutePath))
+                val canConvert = AudioTranscoder.hasDecoder(mime)
+                if (remuxFormat == null && !canConvert) {
+                    call.reject("this audio track cannot be separated on this device")
                     return@background
                 }
 
-                // Write to a uniquely named .part file and rename at the end so
-                // an interrupted or concurrent remux never looks usable. Never
-                // delete other jobs' .part files: only stale leftovers are swept.
+                // Previously prepared? Either flavour of cache file is reusable.
+                for (ext in arrayOf("m4a", "webm")) {
+                    val cached = audioCacheFile(id, trackIndex, ext)
+                    if (cached.isFile && cached.length() > 0L) {
+                        call.resolve(JSObject().put("path", cached.absolutePath))
+                        return@background
+                    }
+                }
                 cleanupStaleParts()
-                val working = newPartFile(target)
-                partial = working
 
-                if (outputFormat == null) {
-                    // Extractor is only needed for the remux path; the
-                    // transcoder opens its own.
-                    extractor.release()
+                // 1. Fast path: copy the samples untouched (AAC, Opus, Vorbis).
+                var remuxError: Exception? = null
+                if (remuxFormat != null) {
+                    val ext = if (remuxFormat == MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM) "webm" else "m4a"
+                    val target = audioCacheFile(id, trackIndex, ext)
+                    try {
+                        remuxAudio(file, trackIndex, remuxFormat, target)
+                        call.resolve(JSObject().put("path", target.absolutePath))
+                        return@background
+                    } catch (error: Exception) {
+                        remuxError = error
+                    }
+                }
+
+                // 2. Decode and re-encode to AAC. Used for codecs MediaMuxer cannot
+                //    store, and as a fallback when a plain copy fails on this device.
+                if (canConvert) {
+                    val target = audioCacheFile(id, trackIndex, "m4a")
+                    val working = newPartFile(target)
                     try {
                         AudioTranscoder.toAac(file, trackIndex, working)
-                    } catch (error: AudioTranscoder.TranscodeException) {
-                        call.reject(error.message ?: "this audio track could not be converted")
-                        return@background
+                        if (working.length() <= 0L) throw IllegalStateException("empty output")
+                        promoteCacheFile(working, target)
+                        call.resolve(JSObject().put("path", target.absolutePath))
+                    } catch (error: Exception) {
+                        runCatching { working.delete() }
+                        call.reject(describeAudioError("could not convert this audio track", error, remuxError))
                     }
-                    if (working.length() <= 0L) {
-                        call.reject("this audio track could not be written")
-                        return@background
-                    }
-                    promoteCacheFile(working, target)
-                    completed = true
-                    call.resolve(JSObject().put("path", target.absolutePath))
                     return@background
                 }
 
-                val out = MediaMuxer(working.absolutePath, outputFormat)
-                muxer = out
-                extractor.selectTrack(trackIndex)
-                val outTrack = out.addTrack(format)
-                out.start()
-                started = true
+                call.reject(describeAudioError("could not extract this audio track", remuxError, null))
+            } catch (error: Exception) {
+                call.reject(describeAudioError("could not extract this audio track", error, null))
+            }
+        }
+    }
 
-                // One buffer reused for every sample; 1 MB comfortably fits any
-                // audio sample, and a bogus declared size cannot balloon memory.
-                val declared = runCatching {
-                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                }.getOrDefault(0)
-                val capacity = maxOf(AUDIO_BUFFER_SIZE, minOf(declared, 4 * AUDIO_BUFFER_SIZE))
-                val buffer = ByteBuffer.allocateDirect(capacity)
-                val info = MediaCodec.BufferInfo()
-                while (true) {
-                    val size = extractor.readSampleData(buffer, 0)
-                    if (size < 0) break
-                    info.offset = 0
-                    info.size = size
-                    info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
-                    info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+    /** Copy one track's samples into [target] without re-encoding. Throws on any failure. */
+    private fun remuxAudio(file: String, trackIndex: Int, outputFormat: Int, target: File) {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var started = false
+        val working = newPartFile(target)
+        var completed = false
+        try {
+            extractor.setDataSource(file)
+            val format = extractor.getTrackFormat(trackIndex)
+            val out = MediaMuxer(working.absolutePath, outputFormat)
+            muxer = out
+            extractor.selectTrack(trackIndex)
+            val outTrack = out.addTrack(format)
+            out.start()
+            started = true
+
+            val declared = runCatching {
+                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            }.getOrDefault(0)
+            val capacity = maxOf(AUDIO_BUFFER_SIZE, minOf(declared, 4 * AUDIO_BUFFER_SIZE))
+            val buffer = ByteBuffer.allocateDirect(capacity)
+            val info = MediaCodec.BufferInfo()
+            var lastUs = 0L
+            while (true) {
+                buffer.clear()
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                // Muxers reject timestamps that go backwards.
+                val time = maxOf(extractor.sampleTime, lastUs)
+                lastUs = time
+                info.set(
+                    0,
+                    size,
+                    time,
+                    if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
                         MediaCodec.BUFFER_FLAG_KEY_FRAME
                     } else {
                         0
                     }
-                    out.writeSampleData(outTrack, buffer, info)
-                    if (!extractor.advance()) break
-                }
-
-                // `stop()` is what finalises the container: if it fails the file
-                // is not trustworthy, so do not keep it.
-                val finalised = runCatching { out.stop() }.isSuccess
-                started = false
-                runCatching { out.release() }
-                muxer = null
-
-                if (!finalised || working.length() <= 0L) {
-                    call.reject("this audio track could not be written")
-                    return@background
-                }
-                promoteCacheFile(working, target)
-                completed = true
-                call.resolve(JSObject().put("path", target.absolutePath))
-            } catch (error: Exception) {
-                call.reject("could not extract this audio track", error)
-            } finally {
-                runCatching { if (started) muxer?.stop() }
-                runCatching { muxer?.release() }
-                runCatching { extractor.release() }
-                if (!completed) runCatching { partial?.delete() }
+                )
+                buffer.position(0)
+                buffer.limit(size)
+                out.writeSampleData(outTrack, buffer, info)
+                if (!extractor.advance()) break
             }
+
+            out.stop()
+            started = false
+            if (working.length() <= 0L) throw IllegalStateException("empty output")
+            promoteCacheFile(working, target)
+            completed = true
+        } finally {
+            runCatching { if (started) muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
+            if (!completed) runCatching { working.delete() }
         }
+    }
+
+    /** Native errors reach the user as a toast, so keep the real cause in it. */
+    private fun describeAudioError(prefix: String, error: Exception?, earlier: Exception?): String {
+        val detail = error?.let { "${it.javaClass.simpleName}: ${it.message ?: "no details"}" }
+        val first = earlier?.let { " (copy failed: ${it.javaClass.simpleName}: ${it.message ?: "no details"})" } ?: ""
+        return if (detail == null) prefix else "$prefix · $detail$first"
     }
 
     /**
