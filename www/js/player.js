@@ -1103,12 +1103,15 @@ export function createPlayerView({ onRequestClose }) {
     const status = liveCaptions.status;
     const model = liveCaptions.modelInfo(config.model);
     const download = liveCaptions.download;
-    const needsModel = config.mode !== 'off' && liveCaptions.supported && status?.available && model && !model.installed;
+    // Keep the model Download row visible whenever the selected model is
+    // missing, so it can be pre-downloaded even while captions are Off or the
+    // native engine reports that it is unavailable.
+    const needsModel = liveCaptions.supported && model && !model.installed;
 
     // Hint line: why captions cannot run, or what the first start costs.
     let hint = '';
-    if (config.mode !== 'off' && !liveCaptions.supported) hint = 'Live captions run in the Android app, not in the browser.';
-    else if (config.mode !== 'off' && status && !status.available) hint = status.reason || '';
+    if (!liveCaptions.supported) hint = 'Live captions run in the Android app, not in the browser.';
+    else if (status && !status.available) hint = status.reason || '';
     else if (config.mode === 'ja' || config.mode === 'ko') {
       hint = 'Tip: the Accurate model is much better at Japanese and Korean.';
     }

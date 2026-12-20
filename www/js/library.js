@@ -709,16 +709,14 @@ export function createLibraryView({ onPlay }) {
     const info = liveCaptions.status;
     const model = liveCaptions.modelInfo(config.model);
     const download = liveCaptions.download;
-    const needsModel =
-      config.mode !== 'off' &&
-      liveCaptions.supported &&
-      info?.available &&
-      model &&
-      !model.installed;
+    // The model can be downloaded before a mode is selected; only the engine
+    // itself has to be available. Without this the Download row never appears
+    // while the mode is still Off or the native speech library is missing.
+    const needsModel = liveCaptions.supported && model && !model.installed;
 
     let hint = '';
     if (!liveCaptions.supported) hint = 'Live captions run in the Android app, not in the browser.';
-    else if (config.mode !== 'off' && info && !info.available) hint = info.reason || '';
+    else if (info && !info.available) hint = info.reason || '';
     else if (config.mode === 'ja' || config.mode === 'ko') {
       hint = 'Tip: the Accurate model is much better at Japanese and Korean.';
     }
