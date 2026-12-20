@@ -1,5 +1,5 @@
 export const APP_NAME = 'MyCinema';
-export const APP_VERSION = '1.1.9';
+export const APP_VERSION = '1.2.0';
 export const APP_ID = 'com.myplayer.cinema';
 
 // Where the app looks for a new build. The GitHub API is the feed the WebView

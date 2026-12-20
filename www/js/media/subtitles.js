@@ -71,8 +71,10 @@ export class SubtitleTrack {
     this.layer = layer;
     this.cues = [];
     this.name = '';
+    this.source = ''; // 'file' for a sidecar, 'live' for generated captions
     this.cursor = 0;
     this.activeKey = '';
+    this.seen = new Set();
   }
 
   get loaded() {
@@ -81,6 +83,8 @@ export class SubtitleTrack {
 
   load(name, cues) {
     this.name = name || 'Subtitles';
+    this.source = 'file';
+    this.seen = new Set();
     this.cues = Array.isArray(cues) ? cues : [];
     this.cursor = 0;
     this.activeKey = '';
@@ -88,9 +92,43 @@ export class SubtitleTrack {
     return this.loaded;
   }
 
+  /** Start an empty, growing track for generated captions. */
+  beginLive(name) {
+    this.cues = [];
+    this.name = name || 'Live captions';
+    this.source = 'live';
+    this.seen = new Set();
+    this.cursor = 0;
+    this.activeKey = '';
+    this.clear();
+  }
+
+  /**
+   * Add cues to the track, keeping it sorted and ignoring ones already present.
+   * Live captions arrive in batches, and a restart replays cues the track has.
+   */
+  merge(incoming) {
+    if (!Array.isArray(incoming) || !incoming.length) return;
+    let added = false;
+    for (const cue of incoming) {
+      if (!cue || typeof cue.text !== 'string' || !(cue.end > cue.start)) continue;
+      const key = `${Math.round(cue.start * 100)}:${cue.text}`;
+      if (this.seen.has(key)) continue;
+      this.seen.add(key);
+      this.cues.push({ start: cue.start, end: cue.end, text: cue.text });
+      added = true;
+    }
+    if (!added) return;
+    this.cues.sort((a, b) => a.start - b.start);
+    this.cursor = 0;
+    this.activeKey = '';
+  }
+
   unload() {
     this.cues = [];
     this.name = '';
+    this.source = '';
+    this.seen = new Set();
     this.cursor = 0;
     this.activeKey = '';
     this.clear();

@@ -123,6 +123,14 @@ class MyCinemaMediaPlugin : Plugin() {
     private var pendingDeleteMedia: List<Uri> = emptyList()
     private var pendingDeleteDocs: List<Uri> = emptyList()
 
+    private val captions by lazy {
+        CaptionEngine(
+            context,
+            emit = { name, data -> notifyListeners(name, data) },
+            log = { message, error -> android.util.Log.w("MyCinemaCaptions", message, error) }
+        )
+    }
+
     private val updateCache: File by lazy {
         File(context.cacheDir, "mycinema-updates").apply { mkdirs() }
     }
@@ -429,11 +437,11 @@ class MyCinemaMediaPlugin : Plugin() {
         }
 
         background {
-            // Write to a .part file and rename at the end: an interrupted copy
-            // must not leave a truncated video that looks cache-complete.
-            val temp = File(target.parentFile, target.name + ".part")
+            // Write to a uniquely named .part file and rename at the end: an
+            // interrupted or concurrent copy must not look cache-complete.
+            val temp = newPartFile(target)
             try {
-                temp.delete()
+                cleanupStaleParts()
                 val uri = Uri.parse(uriString)
                 val input = context.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("cannot open $uriString")
@@ -441,15 +449,54 @@ class MyCinemaMediaPlugin : Plugin() {
                     FileOutputStream(temp).use { sink -> source.copyTo(sink, 1 shl 16) }
                 }
                 if (temp.length() <= 0L) throw IllegalStateException("copied an empty file")
-                if (target.exists()) target.delete()
-                if (!temp.renameTo(target)) {
-                    temp.copyTo(target, overwrite = true)
-                    temp.delete()
-                }
+                promoteCacheFile(temp, target)
                 call.resolve(JSObject().put("path", target.absolutePath))
             } catch (error: Exception) {
                 temp.delete()
                 call.reject("could not open this video", error)
+            }
+        }
+    }
+
+    /** Seed with a unique sibling name so parallel jobs never share a `.part`. */
+    private fun newPartFile(target: File): File {
+        val temp = File.createTempFile(target.name + ".", ".part", target.parentFile)
+        temp.delete()
+        return temp
+    }
+
+    /**
+     * Remove abandoned partial writes. Only old files are touched so a copy or
+     * remux running on another worker thread is never deleted mid-write.
+     */
+    private fun cleanupStaleParts(maxAgeMs: Long = 60 * 60 * 1000L) {
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        runCatching {
+            streamCache.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.endsWith(".part") && file.lastModified() < cutoff) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    /** Atomically publish a finished `.part` file as the cache entry. */
+    private fun promoteCacheFile(working: File, target: File) {
+        synchronized(streamCache) {
+            if (target.exists() && target.length() > 0L) {
+                // Another worker finished the same cache entry first.
+                working.delete()
+                return
+            }
+            if (target.exists()) target.delete()
+            if (working.renameTo(target)) return
+            try {
+                working.copyTo(target, overwrite = true)
+            } catch (error: Exception) {
+                target.delete()
+                throw error
+            } finally {
+                working.delete()
             }
         }
     }
@@ -597,21 +644,15 @@ class MyCinemaMediaPlugin : Plugin() {
                     // treated as "no language" rather than failing the list.
                     val language = runCatching { format.getString(MediaFormat.KEY_LANGUAGE) }
                         .getOrNull() ?: ""
-                    val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    val channels = runCatching {
                         format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                    } else {
-                        0
-                    }
-                    val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    }.getOrDefault(0)
+                    val sampleRate = runCatching {
                         format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                    } else {
-                        0
-                    }
-                    val bitrate = if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                    }.getOrDefault(0)
+                    val bitrate = runCatching {
                         format.getInteger(MediaFormat.KEY_BIT_RATE)
-                    } else {
-                        0
-                    }
+                    }.getOrDefault(0)
 
                     tracks.put(JSObject().apply {
                         put("index", index)
@@ -691,15 +732,12 @@ class MyCinemaMediaPlugin : Plugin() {
                     return@background
                 }
 
-                // Write to .part and rename at the end so an interrupted copy
-                // never looks like a usable track.
-                val working = File(target.parentFile, target.name + ".part")
+                // Write to a uniquely named .part file and rename at the end so
+                // an interrupted or concurrent remux never looks usable. Never
+                // delete other jobs' .part files: only stale leftovers are swept.
+                cleanupStaleParts()
+                val working = newPartFile(target)
                 partial = working
-                // Leftovers from an interrupted run can never be reused.
-                streamCache.listFiles()?.forEach { stale ->
-                    if (stale.name.endsWith(".part") && stale.name != working.name) stale.delete()
-                }
-                working.delete()
 
                 val out = MediaMuxer(working.absolutePath, outputFormat)
                 muxer = out
@@ -710,11 +748,9 @@ class MyCinemaMediaPlugin : Plugin() {
 
                 // One buffer reused for every sample; 1 MB comfortably fits any
                 // audio sample, and a bogus declared size cannot balloon memory.
-                val declared = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                val declared = runCatching {
                     format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                } else {
-                    0
-                }
+                }.getOrDefault(0)
                 val capacity = maxOf(AUDIO_BUFFER_SIZE, minOf(declared, 4 * AUDIO_BUFFER_SIZE))
                 val buffer = ByteBuffer.allocateDirect(capacity)
                 val info = MediaCodec.BufferInfo()
@@ -744,11 +780,7 @@ class MyCinemaMediaPlugin : Plugin() {
                     call.reject("this audio track could not be written")
                     return@background
                 }
-                if (target.exists()) target.delete()
-                if (!working.renameTo(target)) {
-                    working.copyTo(target, overwrite = true)
-                    working.delete()
-                }
+                promoteCacheFile(working, target)
                 completed = true
                 call.resolve(JSObject().put("path", target.absolutePath))
             } catch (error: Exception) {
@@ -1217,6 +1249,80 @@ class MyCinemaMediaPlugin : Plugin() {
 
     // ---------------------------------------------------------------- helpers
 
+    // ---------------------------------------------------------- live captions
+
+    @PluginMethod
+    fun captionStatus(call: PluginCall) {
+        call.resolve(captions.status())
+    }
+
+    @PluginMethod
+    fun downloadCaptionModel(call: PluginCall) {
+        val model = call.getString("model") ?: run {
+            call.reject("model is required")
+            return
+        }
+        captions.downloadModel(model) { error ->
+            if (error == null) call.resolve(captions.status())
+            else call.reject(error.message ?: "could not download the caption model")
+        }
+    }
+
+    @PluginMethod
+    fun cancelCaptionDownload(call: PluginCall) {
+        captions.cancelDownload()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun deleteCaptionModel(call: PluginCall) {
+        captions.deleteModel(call.getString("model") ?: "")
+        call.resolve(captions.status())
+    }
+
+    /**
+     * Starts (or restarts, after a seek) captioning. Resolves at once with the
+     * session id; cues and state changes follow as events.
+     */
+    @PluginMethod
+    fun startCaptions(call: PluginCall) {
+        val path = resolveMediaFile(call.getString("path"), call.getString("uri"), call.getString("id"))
+        if (path == null) {
+            call.reject("this video has not been prepared for playback yet")
+            return
+        }
+        val file = File(path)
+        try {
+            val session = captions.start(
+                CaptionEngine.Params(
+                    path = path,
+                    videoKey = "${file.absolutePath}|${file.length()}|${file.lastModified()}",
+                    modelId = call.getString("model") ?: "whisper-base",
+                    language = call.getString("language") ?: "",
+                    task = call.getString("task") ?: "transcribe",
+                    from = call.getDouble("from") ?: 0.0,
+                    trackHint = call.getInt("audioTrack"),
+                    sendCached = call.getBoolean("sendCached") ?: true
+                )
+            )
+            call.resolve(JSObject().put("session", session))
+        } catch (error: IllegalArgumentException) {
+            call.reject(error.message ?: "invalid caption options")
+        }
+    }
+
+    @PluginMethod
+    fun updateCaptionPlayhead(call: PluginCall) {
+        captions.updatePlayhead(call.getDouble("position") ?: 0.0)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun stopCaptions(call: PluginCall) {
+        captions.stop(call.getBoolean("release") ?: false)
+        call.resolve()
+    }
+
     private fun background(block: () -> Unit) {
         try {
             worker.execute(block)
@@ -1226,6 +1332,7 @@ class MyCinemaMediaPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        captions.shutdown()
         worker.shutdownNow()
         super.handleOnDestroy()
     }

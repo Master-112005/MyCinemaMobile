@@ -44,8 +44,13 @@ repository: `android/` is already generated, themed, and wired to the local
 
 ```bash
 npm install
+npm run captions:setup          # one-time: speech-engine libraries for live captions
 npx cap sync android            # copy www/ into the Android project
 ```
+
+`captions:setup` downloads about 40 MB of sherpa-onnx native libraries (arm64) into
+the plugin's `jniLibs/` folder, which is git-ignored. Skipping it still produces a
+working app; live captions then report that the engine is not installed.
 
 Then either build from the command line:
 

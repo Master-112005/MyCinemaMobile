@@ -47,7 +47,8 @@ const DEFAULT_SETTINGS = {
   volume: 100,
   volumeBoost: false,
   fitMode: 'contain',
-  subtitleSettings: { position: 'bottom', size: '1' }
+  subtitleSettings: { position: 'bottom', size: '1' },
+  captionSettings: { mode: 'off', model: 'whisper-base' }
 };
 
 export function getSettings() {

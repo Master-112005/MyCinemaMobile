@@ -2,7 +2,7 @@
   "name": "mycinema-mobile",
   "version": "1.2.0",
   "private": true,
-  "description": "MyCinema for mobile — a local video library and player. Nothing leaves the device.",
+  "description": "MyCinema for mobile \u2014 a local video library and player. Nothing leaves the device.",
   "type": "module",
   "scripts": {
     "start": "node scripts/sync-version.mjs && node scripts/dev-server.mjs",
@@ -11,7 +11,9 @@
     "version:sync": "node scripts/sync-version.mjs",
     "add:android": "cap add android",
     "open:android": "cap open android",
-    "run:android": "cap run android"
+    "run:android": "cap run android",
+    "captions:setup": "node scripts/fetch-sherpa.mjs",
+    "test": "node tests/captions/captions.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",

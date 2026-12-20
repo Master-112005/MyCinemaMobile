@@ -134,7 +134,7 @@
         <span class="setting-icon" data-icon="download"></span>
         <span class="setting-copy">
           <strong>App updates</strong>
-          <small id="updateStatus">Version 1.1.9</small>
+          <small id="updateStatus">Version 1.2.0</small>
         </span>
         <button class="ghost-action" id="checkUpdates" type="button">Check</button>
       </div>
@@ -153,7 +153,7 @@
 
       <div class="about-card">
         <div class="about-name">MyCinema Mobile</div>
-        <div class="about-version" id="versionLabel">Version 1.1.9</div>
+        <div class="about-version" id="versionLabel">Version 1.2.0</div>
         <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
       </div>
     </div>
@@ -389,6 +389,24 @@
             </div>
             <div class="setting-options" id="subtitlePositionOptions"></div>
             <div class="setting-options" id="subtitleSizeOptions"></div>
+          </div>
+
+          <div class="setting-group" data-section="subtitles">
+            <div class="setting-row">
+              <span class="setting-icon" data-icon="subtitles"></span>
+              <span class="setting-copy">
+                <strong>Live captions</strong>
+                <small id="captionState">Off</small>
+              </span>
+            </div>
+            <div class="setting-options" id="captionModeOptions"></div>
+            <div class="setting-options" id="captionModelOptions" hidden></div>
+            <p class="setting-hint" id="captionHint" hidden></p>
+            <div class="caption-download" id="captionDownloadRow" hidden>
+              <span class="setting-copy"><small id="captionDownloadText"></small></span>
+              <button class="ghost-action" id="captionDownload" type="button">Download</button>
+              <div class="caption-progress" hidden><span id="captionProgress"></span></div>
+            </div>
           </div>
         </div>
       </div>

@@ -16,6 +16,7 @@ import {
 } from './core/store.js';
 import { haptic, keepAwake, lockOrientation, setStatusBarHidden, unlockOrientation } from './core/platform.js';
 import { parseSubtitles, SubtitleTrack } from './media/subtitles.js';
+import { CAPTION_MODES, DEFAULT_CAPTION_SETTINGS, LiveCaptions, describeCaptionState } from './media/captions.js';
 import { AlternateAudio, listAudioTracks, prepareAudioTrack } from './media/audio-tracks.js';
 import { getPoster } from './media/poster.js';
 import { mediaSource } from './media/index.js';
@@ -102,13 +103,42 @@ export function createPlayerView({ onRequestClose }) {
     subtitleSizeOptions: $('#subtitleSizeOptions'),
     subtitleState: $('#subtitleState'),
     loadSubtitle: $('#loadSubtitle'),
-    subtitleInput: $('#subtitleInput')
+    subtitleInput: $('#subtitleInput'),
+    captionState: $('#captionState'),
+    captionModeOptions: $('#captionModeOptions'),
+    captionModelOptions: $('#captionModelOptions'),
+    captionHint: $('#captionHint'),
+    captionDownloadRow: $('#captionDownloadRow'),
+    captionDownloadText: $('#captionDownloadText'),
+    captionDownload: $('#captionDownload'),
+    captionProgress: $('#captionProgress')
   };
 
   const subtitles = new SubtitleTrack(dom.subtitleLayer);
+  const liveCaptions = new LiveCaptions({
+    subtitles,
+    getConfig: captionConfig,
+    onChange: () => {
+      updateSubtitleState();
+      renderCaptionStatus();
+    }
+  });
   // <video> can only ever play the container's first audio track. An alternate
   // one is carried by a hidden <audio> element kept in step with the picture.
-  const altAudio = new AlternateAudio(dom.video, { getVolume: () => (muted ? 0 : volumeLevel) });
+  const altAudio = new AlternateAudio(dom.video, {
+    getVolume: () => (muted ? 0 : volumeLevel),
+    onError: () => {
+      // A live alternate track failed (audio focus loss, transient error, or a
+      // source that vanished). Fall back to the container's default audio
+      // instead of leaving the picture silent, and move captions with it.
+      selectedAudioTrack = null;
+      applyVolume();
+      renderAudioChips();
+      updateAudioState();
+      setStatus('Audio track failed · switched back to default', 2800);
+      void startLiveCaptions({ fresh: true });
+    }
+  });
 
   let settings = getSettings();
   let queue = { items: [], index: 0 };
@@ -149,6 +179,7 @@ export function createPlayerView({ onRequestClose }) {
   let audioTrackReason = '';
   let audioBusy = false;
   let audioReadToken = 0;
+  let audioSwitchToken = 0;
   let audioLoadedFor = '';
   let selectedAudioTrack = null;
 
@@ -223,6 +254,7 @@ export function createPlayerView({ onRequestClose }) {
     dom.resumePill.hidden = true;
     resumeTarget = null;
     dom.video.removeAttribute('poster');
+    void liveCaptions.stop();
     subtitles.unload();
     updateSubtitleState();
     resetAudioTrack();
@@ -492,6 +524,7 @@ export function createPlayerView({ onRequestClose }) {
     }
 
     subtitles.update(current);
+    liveCaptions.tick(current);
   }
 
   function seekFromPointer(event) {
@@ -1010,13 +1043,12 @@ export function createPlayerView({ onRequestClose }) {
   }
 
   function updateSubtitleState() {
-    if (subtitles.loaded) {
+    if (subtitles.loaded && subtitles.source !== 'live') {
       dom.subtitleState.textContent = `${subtitles.name} · ${subtitles.cues.length} lines`;
-      dom.subtitlesButton.classList.add('is-active');
     } else {
       dom.subtitleState.textContent = 'None loaded';
-      dom.subtitlesButton.classList.remove('is-active');
     }
+    dom.subtitlesButton.classList.toggle('is-active', subtitles.loaded || liveCaptions.active);
   }
 
   async function loadSubtitleFile(file) {
@@ -1027,6 +1059,12 @@ export function createPlayerView({ onRequestClose }) {
       if (!cues.length) {
         setStatus('That file has no readable subtitles', 2400);
         return;
+      }
+      // A subtitle file replaces generated captions rather than mixing with them.
+      if (liveCaptions.active) {
+        settings = patchSettings({ captionSettings: { ...captionConfig(), mode: 'off' } });
+        await liveCaptions.stop();
+        renderCaptionOptions();
       }
       subtitles.load(file.name.replace(/\.[^.]+$/, ''), cues);
       updateSubtitleState();
@@ -1041,6 +1079,119 @@ export function createPlayerView({ onRequestClose }) {
     const file = event.target.files?.[0];
     dom.subtitleInput.value = '';
     void loadSubtitleFile(file);
+  });
+
+  // ---------- live captions ----------
+
+  function captionConfig() {
+    return { ...DEFAULT_CAPTION_SETTINGS, ...(settings.captionSettings || {}) };
+  }
+
+  function patchCaptions(patch) {
+    settings = patchSettings({ captionSettings: { ...captionConfig(), ...patch } });
+  }
+
+  function currentAudioIndex() {
+    return altAudio.active && selectedAudioTrack ? selectedAudioTrack.index : null;
+  }
+
+  /** (Re)start captioning at the playhead; a no-op while captions are off. */
+  function startLiveCaptions({ fresh = true } = {}) {
+    if (!item || captionConfig().mode === 'off') return Promise.resolve(false);
+    return liveCaptions.start(item, dom.video.currentTime || 0, { audioTrack: currentAudioIndex(), fresh });
+  }
+
+  function formatMegabytes(bytes) {
+    return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+  }
+
+  function renderCaptionStatus() {
+    if (!dom.captionState) return;
+    const config = captionConfig();
+    dom.captionState.textContent = describeCaptionState(liveCaptions, config);
+
+    const status = liveCaptions.status;
+    const model = liveCaptions.modelInfo(config.model);
+    const download = liveCaptions.download;
+    const needsModel = config.mode !== 'off' && liveCaptions.supported && status?.available && model && !model.installed;
+
+    // Hint line: why captions cannot run, or what the first start costs.
+    let hint = '';
+    if (config.mode !== 'off' && !liveCaptions.supported) hint = 'Live captions run in the Android app, not in the browser.';
+    else if (config.mode !== 'off' && status && !status.available) hint = status.reason || '';
+    else if (config.mode === 'ja' || config.mode === 'ko') {
+      hint = 'Tip: the Accurate model is much better at Japanese and Korean.';
+    }
+    dom.captionHint.textContent = hint;
+    dom.captionHint.hidden = !hint;
+
+    dom.captionDownloadRow.hidden = !(needsModel || download);
+    if (download) {
+      const percent = download.total > 0 ? Math.min(100, (download.received / download.total) * 100) : 0;
+      dom.captionDownloadText.textContent = download.total
+        ? `Downloading ${formatMegabytes(download.received)} of ${formatMegabytes(download.total)}`
+        : 'Downloading…';
+      dom.captionProgress.style.width = `${percent}%`;
+      dom.captionDownload.textContent = 'Cancel';
+    } else if (needsModel) {
+      dom.captionDownloadText.textContent = `One-time download of about ${model.approxMb} MB. Captions then work offline.`;
+      dom.captionProgress.style.width = '0%';
+      dom.captionDownload.textContent = 'Download';
+    }
+    dom.captionProgress.parentElement.hidden = !download;
+  }
+
+  function renderCaptionOptions() {
+    if (!dom.captionModeOptions) return;
+    const config = captionConfig();
+    dom.captionModeOptions.replaceChildren(
+      ...chips(
+        CAPTION_MODES.map(({ value, label }) => ({ value, label })),
+        config.mode,
+        async (value) => {
+          patchCaptions({ mode: value });
+          if (value === 'off') {
+            await liveCaptions.stop();
+          } else {
+            if (!liveCaptions.status) await liveCaptions.refresh();
+            const started = await startLiveCaptions();
+            if (started) setStatus('Preparing captions…', 2000);
+          }
+          renderCaptionStatus();
+        }
+      )
+    );
+
+    const models = liveCaptions.status?.models || [];
+    dom.captionModelOptions.hidden = models.length === 0;
+    dom.captionModelOptions.replaceChildren(
+      ...chips(
+        models.map((model) => ({ value: model.id, label: `${model.label}${model.installed ? ' ✓' : ''}` })),
+        config.model,
+        async (value) => {
+          patchCaptions({ model: value });
+          if (captionConfig().mode !== 'off') await startLiveCaptions();
+          renderCaptionStatus();
+        }
+      )
+    );
+    renderCaptionStatus();
+  }
+
+  on(dom.captionDownload, 'click', async () => {
+    if (liveCaptions.download) {
+      void liveCaptions.cancelDownload();
+      return;
+    }
+    const config = captionConfig();
+    const ok = await liveCaptions.downloadModel(config.model);
+    renderCaptionOptions();
+    if (ok) {
+      setStatus('Model ready · starting captions', 2000);
+      await startLiveCaptions();
+    } else if (liveCaptions.state.message) {
+      setStatus(liveCaptions.state.message, 3200);
+    }
   });
 
   // ---------- audio tracks ----------
@@ -1083,7 +1234,9 @@ export function createPlayerView({ onRequestClose }) {
       audioTrackReason = '';
       audioBusy = false;
       audioReadToken += 1;
+      audioSwitchToken += 1;
       audioLoadedFor = '';
+      renderAudioChips();
     }
     applyVolume();
     updateAudioState();
@@ -1099,7 +1252,7 @@ export function createPlayerView({ onRequestClose }) {
     updateAudioState();
     try {
       const result = await listAudioTracks(target);
-      if (token !== audioReadToken || item?.id !== target.id) return;
+      if (token !== audioReadToken || item !== target) return;
       audioTracks = result.tracks;
       audioTrackReason = result.reason;
       audioLoadedFor = target.id;
@@ -1147,11 +1300,18 @@ export function createPlayerView({ onRequestClose }) {
       resetAudioTrack({ keepList: true });
       renderAudioChips();
       setStatus('Default audio');
+      void startLiveCaptions({ fresh: true });
       return;
     }
     const track = audioTracks.find((candidate) => String(candidate.index) === String(value));
-    if (!track) return;
+    if (!track) {
+      renderAudioChips();
+      return;
+    }
     if (track.switchable === false) {
+      // `chips()` moves the highlight optimistically; snap it back because this
+      // track cannot actually be selected.
+      renderAudioChips();
       setStatus("This track can't be separated on this device", 2800);
       return;
     }
@@ -1160,6 +1320,7 @@ export function createPlayerView({ onRequestClose }) {
     renderAudioChips();
     updateAudioState();
     const target = item;
+    const token = ++audioSwitchToken;
     // Remuxing a feature-length track takes a moment; say so instead of leaving
     // the chips greyed out with no explanation.
     setStatus(`Preparing ${track.label}…`, 8000);
@@ -1167,17 +1328,31 @@ export function createPlayerView({ onRequestClose }) {
       const url = await prepareAudioTrack(target, track.index);
       // The user may have moved to another video while the track was being
       // extracted; that new video owns the sound now.
-      if (item !== target) return;
+      if (token !== audioSwitchToken || item !== target) return;
       await altAudio.load(url, track);
+      if (token !== audioSwitchToken || item !== target) return;
       selectedAudioTrack = track;
       setStatus(`Audio: ${track.label}`, 2200);
+      void startLiveCaptions({ fresh: true });
     } catch (error) {
-      resetAudioTrack({ keepList: true });
+      // A stale switch must not touch the new video's audio state.
+      if (token !== audioSwitchToken || item !== target) return;
+      if (altAudio.active) {
+        // AlternateAudio restored the previous working track on failure; keep
+        // it active instead of dropping all the way back to default audio.
+        selectedAudioTrack = altAudio.track;
+        applyVolume();
+      } else {
+        selectedAudioTrack = null;
+        resetAudioTrack({ keepList: true });
+      }
       setStatus(error?.message || 'Could not switch the audio track', 3200);
     } finally {
-      audioBusy = false;
-      renderAudioChips();
-      updateAudioState();
+      if (token === audioSwitchToken) {
+        audioBusy = false;
+        renderAudioChips();
+        updateAudioState();
+      }
     }
   }
 
@@ -1230,6 +1405,8 @@ export function createPlayerView({ onRequestClose }) {
       ...chips(SUB_SIZES, sub.size, (value) => patchSubtitles({ size: value }))
     );
 
+    renderCaptionOptions();
+    void liveCaptions.refresh().then(renderCaptionOptions);
     renderAudioChips();
     // The track list comes from a native probe of the container, so it is read
     // on demand — once per video, when the sheet is first opened.
@@ -1309,7 +1486,10 @@ export function createPlayerView({ onRequestClose }) {
       dom.resumePill.textContent = 'Start over';
     }
     updateTimeline();
+    void startLiveCaptions();
   });
+
+  on(dom.video, 'seeked', () => liveCaptions.seeked(dom.video.currentTime));
 
   function requestWakeLock() {
     if (releaseWakeLock || wakeRequest) return;
@@ -1596,6 +1776,7 @@ export function createPlayerView({ onRequestClose }) {
     } catch {
       /* ignore */
     }
+    void liveCaptions.stop({ release: true });
     subtitles.unload();
     updateSubtitleState();
     resetAudioTrack();

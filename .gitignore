@@ -14,3 +14,6 @@ Thumbs.db
 
 # Local Android SDK path (machine specific)
 android/local.properties
+
+# sherpa-onnx native libraries, fetched by `npm run captions:setup`
+plugins/mycinema-media/android/src/main/jniLibs/

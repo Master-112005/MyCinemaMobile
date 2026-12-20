@@ -24,7 +24,7 @@ www/                     the whole app — plain ES modules, no bundler
     library.js           shelves, search, selection, settings sheet
     player.js            playback, gestures, resume, subtitles
     core/                format, store, dom, icons, platform, toast, config, updates
-    media/               provider selection, posters, subtitles, audio tracks, IndexedDB
+    media/               provider selection, posters, subtitles, audio tracks, live captions, IndexedDB
 plugins/mycinema-media/  local Capacitor plugin (Android MediaStore bridge)
 android/                 generated Capacitor Android project, themed for MyCinema
 scripts/dev-server.mjs   zero-dependency static server with range support
@@ -153,6 +153,15 @@ a background thread.
   does not need it — it is there for tooling and self-hosted feeds, which can be
   pointed at with the `mycinema.updateFeed` key.
 
+## Live captions
+
+Generated, on-device captions for videos that have no subtitle file: English to
+English, and Japanese or Korean (or any language Whisper detects) translated to
+English. Nothing leaves the phone except the one-time model download. Open the
+subtitles button in the player and pick a mode under **Live captions**. See
+[`docs/LIVE_CAPTIONS.md`](docs/LIVE_CAPTIONS.md); after cloning, run
+`npm run captions:setup` once to fetch the native speech libraries.
+
 ## Selecting videos
 
 Press and hold a video card in the library to start selecting. Tap other cards
@@ -256,7 +265,7 @@ All state is on the device in `localStorage`, namespaced `mycinema.*`:
 
 | Key | Contents |
 | --- | --- |
-| `mycinema.settings` | tap-to-toggle, update checks, fit mode, volume and the 150% boost switch, subtitle position/size |
+| `mycinema.settings` | tap-to-toggle, update checks, fit mode, volume and the 150% boost switch, subtitle position/size, live-caption mode and model |
 | `mycinema.resume` | `{ [itemId]: { position, duration, updatedAt } }`, capped at 400; always on |
 | `mycinema.folders` | folder descriptors added in native mode |
 | `mycinema.scroll` | last library scroll offset |
@@ -290,6 +299,9 @@ described in `docs/BUILD_ANDROID.md` under *Media access*.
 - The native plugin is Android-only and has not been compiled in this
   environment (no Android SDK installed here). The web layer is fully exercised;
   the Kotlin module needs a first build on a machine with the SDK.
+- Live captions need a 64-bit ARM phone, a downloaded model and an audio track
+  the device can decode (AAC, MP3, Opus, Vorbis, FLAC and so on; AC-3/DTS often
+  cannot be). They are written for speech: music and noise can produce stray lines.
 - Formats are whatever the device's WebView/MediaCodec supports. MP4 (H.264/AAC)
   is the safe bet; MKV/AV1 support varies by device.
 - Browser mode cannot remember imported files between sessions — only their
