@@ -18,6 +18,8 @@ import { haptic } from './core/platform.js';
 import { status } from './core/toast.js';
 import { getPoster } from './media/poster.js';
 import { isNativeSource, mediaSource } from './media/index.js';
+import { CAPTION_MODES, LiveCaptions, captionSettingsFrom } from './media/captions.js';
+import { SUBTITLE_POSITIONS, SUBTITLE_SIZES } from './media/subtitles.js';
 
 const POSTER_ROOT_MARGIN = '320px 0px';
 const LONG_PRESS_MS = 480;
@@ -53,6 +55,17 @@ export function createLibraryView({ onPlay }) {
     addVideosLabel: $('#addVideosLabel'),
     refresh: $('#refreshLibrary'),
     tapToggle: $('#tapToggle'),
+    subtitleState: $('#settingsSubtitleState'),
+    subtitlePositionOptions: $('#settingsSubtitlePositionOptions'),
+    subtitleSizeOptions: $('#settingsSubtitleSizeOptions'),
+    captionState: $('#settingsCaptionState'),
+    captionModeOptions: $('#settingsCaptionModeOptions'),
+    captionModelOptions: $('#settingsCaptionModelOptions'),
+    captionHint: $('#settingsCaptionHint'),
+    captionDownloadRow: $('#settingsCaptionDownloadRow'),
+    captionDownloadText: $('#settingsCaptionDownloadText'),
+    captionDownload: $('#settingsCaptionDownload'),
+    captionProgress: $('#settingsCaptionProgress'),
     folderList: $('#folderList'),
     videoInput: $('#videoInput'),
     version: $('#versionLabel'),
@@ -94,6 +107,21 @@ export function createLibraryView({ onPlay }) {
   let pendingDelete = null;
   let busyAction = '';
   const selectedIds = new Set();
+
+  // The library only manages caption settings (mode, model download); playback
+  // owns its own LiveCaptions session. A tiny no-op subtitle track keeps the
+  // shared controller happy because this instance never starts a session.
+  const liveCaptions = new LiveCaptions({
+    subtitles: {
+      source: '',
+      cues: [],
+      beginLive() {},
+      unload() {},
+      merge() {}
+    },
+    getConfig: captionConfig,
+    onChange: () => renderCaptionStatusSettings()
+  });
 
   // ---------- poster observer ----------
 
@@ -583,12 +611,167 @@ export function createLibraryView({ onPlay }) {
   // ---------- settings sheet ----------
 
   function syncSettingsControls() {
+    settings = getSettings();
     dom.tapToggle.checked = Boolean(settings.tapToToggle);
     dom.autoUpdateToggle.checked = settings.checkUpdates !== false;
     const native = isNativeSource();
     dom.addVideosLabel.textContent = native ? 'Add folder' : 'Choose videos';
     dom.version.textContent = `Version ${APP_VERSION}`;
     renderUpdateStatus();
+    renderSubtitleSettings();
+    renderCaptionSettings();
+  }
+
+  // ---------- captions settings ----------
+
+  function optionChips(values, current, onPick) {
+    return values.map((option) =>
+      el('button', {
+        class: `option-chip${String(option.value) === String(current) ? ' is-selected' : ''}`,
+        type: 'button',
+        text: option.label,
+        onclick: (event) => {
+          haptic('light');
+          const button = event.currentTarget;
+          const parent = button.parentElement;
+          if (parent) {
+            for (const sibling of parent.children) {
+              sibling.classList.toggle('is-selected', sibling === button);
+            }
+          }
+          onPick(option.value);
+        }
+      })
+    );
+  }
+
+  function labelOf(options, value, fallback) {
+    return options.find((option) => String(option.value) === String(value))?.label || fallback;
+  }
+
+  function patchSubtitleSettings(patch) {
+    const current = getSettings().subtitleSettings || { position: 'bottom', size: '1' };
+    settings = patchSettings({ subtitleSettings: { ...current, ...patch } });
+  }
+
+  function renderSubtitleSettings() {
+    if (!dom.subtitlePositionOptions) return;
+    const sub = getSettings().subtitleSettings || { position: 'bottom', size: '1' };
+    if (dom.subtitleState) {
+      const position = labelOf(SUBTITLE_POSITIONS, sub.position, 'Bottom');
+      const size = labelOf(SUBTITLE_SIZES, sub.size, 'Medium');
+      dom.subtitleState.textContent = `${position} · ${size}`;
+    }
+    dom.subtitlePositionOptions.replaceChildren(
+      ...optionChips(SUBTITLE_POSITIONS, sub.position, (value) => {
+        patchSubtitleSettings({ position: value });
+        renderSubtitleSettings();
+      })
+    );
+    dom.subtitleSizeOptions.replaceChildren(
+      ...optionChips(SUBTITLE_SIZES, sub.size, (value) => {
+        patchSubtitleSettings({ size: value });
+        renderSubtitleSettings();
+      })
+    );
+  }
+
+  function captionConfig() {
+    return captionSettingsFrom(getSettings());
+  }
+
+  function patchCaptions(patch) {
+    settings = patchSettings({ captionSettings: { ...captionConfig(), ...patch } });
+  }
+
+  function formatMegabytes(bytes) {
+    return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+  }
+
+  function captionStateText() {
+    const config = captionConfig();
+    if (config.mode === 'off') return 'Off';
+    if (!liveCaptions.supported) return 'Android app only';
+    const info = liveCaptions.status;
+    if (!info) return 'Checking…';
+    if (!info.available) return info.reason || 'Unavailable right now';
+    const mode = labelOf(CAPTION_MODES, config.mode, 'On');
+    const model = liveCaptions.modelInfo(config.model);
+    if (model && !model.installed) return `${mode} · model needs download`;
+    return `${mode} · starts with videos`;
+  }
+
+  function renderCaptionStatusSettings() {
+    if (!dom.captionState) return;
+    const config = captionConfig();
+    dom.captionState.textContent = captionStateText();
+
+    const info = liveCaptions.status;
+    const model = liveCaptions.modelInfo(config.model);
+    const download = liveCaptions.download;
+    const needsModel =
+      config.mode !== 'off' &&
+      liveCaptions.supported &&
+      info?.available &&
+      model &&
+      !model.installed;
+
+    let hint = '';
+    if (!liveCaptions.supported) hint = 'Live captions run in the Android app, not in the browser.';
+    else if (config.mode !== 'off' && info && !info.available) hint = info.reason || '';
+    else if (config.mode === 'ja' || config.mode === 'ko') {
+      hint = 'Tip: the Accurate model is much better at Japanese and Korean.';
+    }
+    dom.captionHint.textContent = hint;
+    dom.captionHint.hidden = !hint;
+
+    dom.captionDownloadRow.hidden = !(needsModel || download);
+    if (download) {
+      const percent = download.total > 0 ? Math.min(100, (download.received / download.total) * 100) : 0;
+      dom.captionDownloadText.textContent = download.total
+        ? `Downloading ${formatMegabytes(download.received)} of ${formatMegabytes(download.total)}`
+        : 'Downloading…';
+      dom.captionProgress.style.width = `${percent}%`;
+      dom.captionDownload.textContent = 'Cancel';
+    } else if (needsModel) {
+      dom.captionDownloadText.textContent = `One-time download of about ${model.approxMb} MB. Captions then work offline.`;
+      dom.captionProgress.style.width = '0%';
+      dom.captionDownload.textContent = 'Download';
+    }
+    dom.captionProgress.parentElement.hidden = !download;
+  }
+
+  function renderCaptionSettings() {
+    if (!dom.captionModeOptions) return;
+    const config = captionConfig();
+
+    dom.captionModeOptions.replaceChildren(
+      ...optionChips(
+        CAPTION_MODES.map(({ value, label }) => ({ value, label })),
+        config.mode,
+        (value) => {
+          patchCaptions({ mode: value });
+          renderCaptionSettings();
+          if (value !== 'off' && !liveCaptions.status) {
+            void liveCaptions.refresh().then(() => renderCaptionSettings());
+          }
+        }
+      )
+    );
+
+    const models = liveCaptions.status?.models || [];
+    dom.captionModelOptions.hidden = models.length === 0;
+    dom.captionModelOptions.replaceChildren(
+      ...optionChips(
+        models.map((model) => ({ value: model.id, label: `${model.label}${model.installed ? ' ✓' : ''}` })),
+        config.model,
+        (value) => {
+          patchCaptions({ model: value });
+          renderCaptionSettings();
+        }
+      )
+    );
+    renderCaptionStatusSettings();
   }
 
   // ---------- updates ----------
@@ -839,6 +1022,7 @@ export function createLibraryView({ onPlay }) {
     });
     syncSettingsControls();
     renderFolders();
+    if (!liveCaptions.download) void liveCaptions.refresh().then(() => renderCaptionSettings());
   }
 
   function closeSheet() {
@@ -1067,6 +1251,18 @@ export function createLibraryView({ onPlay }) {
   on(dom.tapToggle, 'change', () => {
     settings = patchSettings({ tapToToggle: dom.tapToggle.checked });
     status(settings.tapToToggle ? 'Tap video to play or pause.' : 'Tap video to show controls.', 2000);
+  });
+
+  on(dom.captionDownload, 'click', async () => {
+    if (liveCaptions.download) {
+      void liveCaptions.cancelDownload();
+      return;
+    }
+    const model = captionConfig().model;
+    const ok = await liveCaptions.downloadModel(model);
+    renderCaptionSettings();
+    if (ok) status('Caption model ready.', 2200);
+    else if (liveCaptions.state.message) status(liveCaptions.state.message, 3600);
   });
 
   on(dom.updateBarAction, 'click', openUpdateSheet);

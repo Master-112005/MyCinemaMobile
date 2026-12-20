@@ -15,24 +15,14 @@ import {
   saveResume
 } from './core/store.js';
 import { haptic, keepAwake, lockOrientation, setStatusBarHidden, unlockOrientation } from './core/platform.js';
-import { parseSubtitles, SubtitleTrack } from './media/subtitles.js';
-import { CAPTION_MODES, DEFAULT_CAPTION_SETTINGS, LiveCaptions, describeCaptionState } from './media/captions.js';
+import { parseSubtitles, SubtitleTrack, SUBTITLE_POSITIONS, SUBTITLE_SIZES } from './media/subtitles.js';
+import { CAPTION_MODES, LiveCaptions, captionSettingsFrom, describeCaptionState } from './media/captions.js';
 import { AlternateAudio, listAudioTracks, prepareAudioTrack } from './media/audio-tracks.js';
 import { getPoster } from './media/poster.js';
 import { mediaSource } from './media/index.js';
 import { clearStatus } from './core/toast.js';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-const SUB_POSITIONS = [
-  { value: 'bottom', label: 'Bottom' },
-  { value: 'top', label: 'Top' }
-];
-const SUB_SIZES = [
-  { value: '0.75', label: 'Small' },
-  { value: '1', label: 'Medium' },
-  { value: '1.25', label: 'Large' },
-  { value: '1.5', label: 'Extra large' }
-];
 
 const HIDE_DELAY = 3200;
 const TAP_WINDOW = 250;
@@ -1084,7 +1074,7 @@ export function createPlayerView({ onRequestClose }) {
   // ---------- live captions ----------
 
   function captionConfig() {
-    return { ...DEFAULT_CAPTION_SETTINGS, ...(settings.captionSettings || {}) };
+    return captionSettingsFrom(settings);
   }
 
   function patchCaptions(patch) {
@@ -1399,10 +1389,10 @@ export function createPlayerView({ onRequestClose }) {
       applySubtitleStyle();
     };
     dom.subtitlePositionOptions.replaceChildren(
-      ...chips(SUB_POSITIONS, sub.position, (value) => patchSubtitles({ position: value }))
+      ...chips(SUBTITLE_POSITIONS, sub.position, (value) => patchSubtitles({ position: value }))
     );
     dom.subtitleSizeOptions.replaceChildren(
-      ...chips(SUB_SIZES, sub.size, (value) => patchSubtitles({ size: value }))
+      ...chips(SUBTITLE_SIZES, sub.size, (value) => patchSubtitles({ size: value }))
     );
 
     renderCaptionOptions();
@@ -1728,6 +1718,10 @@ export function createPlayerView({ onRequestClose }) {
   async function open_(nextItem, nextQueue) {
     if (!nextItem) return;
     settings = getSettings();
+    // The library settings sheet can download or delete caption models while
+    // the player is closed, so refresh the native status before the first
+    // loadedmetadata starts a captions session.
+    if (captionConfig().mode !== 'off') await liveCaptions.refresh();
     queue = nextQueue || { items: [nextItem], index: 0 };
     if (!queue.items.includes(nextItem)) {
       queue = { items: [nextItem], index: 0 };

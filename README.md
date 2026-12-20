@@ -157,8 +157,9 @@ a background thread.
 
 Generated, on-device captions for videos that have no subtitle file: English to
 English, and Japanese or Korean (or any language Whisper detects) translated to
-English. Nothing leaves the phone except the one-time model download. Open the
-subtitles button in the player and pick a mode under **Live captions**. See
+English. Nothing leaves the phone except the one-time model download. Choose the
+mode and model under **Settings → Live captions** (or from the subtitles button
+in the player), and adjust subtitle placement under **Settings → Captions**. See
 [`docs/LIVE_CAPTIONS.md`](docs/LIVE_CAPTIONS.md); after cloning, run
 `npm run captions:setup` once to fetch the native speech libraries.
 

@@ -130,6 +130,36 @@
         </label>
       </div>
 
+      <div class="setting-group" data-section="captions">
+        <div class="setting-row">
+          <span class="setting-icon" data-icon="subtitles"></span>
+          <span class="setting-copy">
+            <strong>Captions</strong>
+            <small id="settingsSubtitleState">Bottom &middot; Medium</small>
+          </span>
+        </div>
+        <div class="setting-options" id="settingsSubtitlePositionOptions" role="group" aria-label="Subtitle position"></div>
+        <div class="setting-options" id="settingsSubtitleSizeOptions" role="group" aria-label="Subtitle text size"></div>
+      </div>
+
+      <div class="setting-group" data-section="live-captions">
+        <div class="setting-row">
+          <span class="setting-icon" data-icon="subtitles"></span>
+          <span class="setting-copy">
+            <strong>Live captions</strong>
+            <small id="settingsCaptionState">Off</small>
+          </span>
+        </div>
+        <div class="setting-options" id="settingsCaptionModeOptions" role="group" aria-label="Live caption mode"></div>
+        <div class="setting-options" id="settingsCaptionModelOptions" role="group" aria-label="Live caption model" hidden></div>
+        <p class="setting-hint" id="settingsCaptionHint" hidden></p>
+        <div class="caption-download" id="settingsCaptionDownloadRow" hidden>
+          <span class="setting-copy"><small id="settingsCaptionDownloadText"></small></span>
+          <button class="ghost-action" id="settingsCaptionDownload" type="button">Download</button>
+          <div class="caption-progress" hidden><span id="settingsCaptionProgress"></span></div>
+        </div>
+      </div>
+
       <div class="setting-row">
         <span class="setting-icon" data-icon="download"></span>
         <span class="setting-copy">

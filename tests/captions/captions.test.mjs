@@ -9,7 +9,7 @@ globalThis.Capacitor = { isNativePlatform: () => true, Plugins: { MyCinemaMedia:
   updateCaptionPlayhead: async (a) => { calls.push(['tick', a.position]); },
   addListener: async (n, f) => { listeners[n] = f; return { remove() {} }; }
 } } };
-const { LiveCaptions, describeCaptionState } = await import(new URL('../../www/js/media/captions.js', import.meta.url));
+const { LiveCaptions, describeCaptionState, captionSettingsFrom } = await import(new URL('../../www/js/media/captions.js', import.meta.url));
 const { SubtitleTrack } = await import(new URL('../../www/js/media/subtitles.js', import.meta.url));
 
 const layer = { replaceChildren() {} };
@@ -18,6 +18,12 @@ const track = new SubtitleTrack(layer);
 let cfg = { mode: 'ja', model: 'whisper-base' };
 const cap = new LiveCaptions({ subtitles: track, getConfig: () => cfg, onChange() {} });
 assert.equal(cap.supported, true);
+assert.deepEqual(captionSettingsFrom({}), { mode: 'off', model: 'whisper-base' });
+assert.deepEqual(captionSettingsFrom({ captionSettings: { mode: 'ja' } }), {
+  mode: 'ja',
+  model: 'whisper-base'
+});
+assert.equal(describeCaptionState(cap, cfg), 'Starts when a video plays');
 
 const started = await cap.start({ id: 'v1', uri: 'content://x', path: '/a/b.mp4' }, 12.5, { audioTrack: 2 });
 assert.equal(started, true);

@@ -19,6 +19,11 @@ export const CAPTION_MODES = [
 
 export const DEFAULT_CAPTION_SETTINGS = { mode: 'off', model: 'whisper-base' };
 
+/** Merge the saved caption fields over the defaults. */
+export function captionSettingsFrom(settings) {
+  return { ...DEFAULT_CAPTION_SETTINGS, ...(settings?.captionSettings || {}) };
+}
+
 const PLAYHEAD_INTERVAL = 1000; // ms between playhead reports to the native side
 const SEEK_DEBOUNCE = 400; // ms of calm before a seek restarts captioning
 
@@ -275,6 +280,8 @@ export function describeCaptionState(captions, config) {
   if (!captions.supported) return 'Android app only';
   const { phase, message } = captions.state;
   switch (phase) {
+    case 'off':
+      return 'Starts when a video plays';
     case 'needs-model':
       return 'Download a model to start';
     case 'loading':

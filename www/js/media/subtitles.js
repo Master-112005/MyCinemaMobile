@@ -10,6 +10,19 @@
 const TIME = String.raw`(?:\d{1,3}:)?\d{1,2}:\d{2}[.,]\d{1,3}`;
 const TIMING = new RegExp(`^\\s*(${TIME})\\s*-->\\s*(${TIME})`, 'm');
 
+// Shared by the player sheet and the library settings sheet so both offer the
+// same positions and text sizes.
+export const SUBTITLE_POSITIONS = [
+  { value: 'bottom', label: 'Bottom' },
+  { value: 'top', label: 'Top' }
+];
+export const SUBTITLE_SIZES = [
+  { value: '0.75', label: 'Small' },
+  { value: '1', label: 'Medium' },
+  { value: '1.25', label: 'Large' },
+  { value: '1.5', label: 'Extra large' }
+];
+
 function toSeconds(stamp) {
   const clean = stamp.trim().replace(',', '.');
   const parts = clean.split(':').map(Number);

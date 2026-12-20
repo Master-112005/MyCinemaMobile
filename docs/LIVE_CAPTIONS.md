@@ -10,7 +10,9 @@ watch.
 | **Korean → English** | Korean speech → English captions |
 | **Auto-detect → English** | Whisper picks the language; anything not English is translated |
 
-Open a video, tap the subtitles button, and choose a mode under **Live captions**.
+Open **Settings → Live captions** in the library, or the subtitles button in the
+player while watching, and choose a mode under **Live captions**. The same
+settings sheet also offers subtitle position and text size under **Captions**.
 The first time, download a model (one tap, once). After that everything runs
 offline.
 
