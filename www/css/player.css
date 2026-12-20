@@ -27,7 +27,8 @@
   position: absolute;
   inset: 0;
   z-index: 1;
-  touch-action: manipulation;
+  /* Custom gestures own every drag: no browser scroll/pinch may cancel it. */
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -287,6 +288,88 @@
 @keyframes fast-seek-in {
   from { opacity: 0; transform: translate(-50%, -8px) scale(0.88); }
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+/* ---------- edge-swipe readout (brightness / volume) ---------- */
+
+.gesture-hud {
+  position: absolute;
+  z-index: 7;
+  top: calc(64px + var(--safe-top));
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px 10px 13px;
+  transform: translate(-50%, 0);
+  border-radius: 999px;
+  background: rgba(9, 10, 12, 0.9);
+  border: 1px solid var(--hair-strong);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  animation: fast-seek-in 0.16s var(--ease-out) both;
+}
+
+.gesture-hud[hidden] {
+  display: none;
+}
+
+.gesture-hud-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: #fff;
+}
+
+.gesture-hud-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.gesture-hud-bar {
+  display: block;
+  width: 112px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.gesture-hud-fill {
+  display: block;
+  width: 50%;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+  transition: width 0.06s linear;
+}
+
+.gesture-hud-value {
+  min-width: 42px;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: right;
+}
+
+.gesture-hud[data-kind="brightness"] .gesture-hud-icon,
+.gesture-hud[data-kind="brightness"] .gesture-hud-fill {
+  color: #ffe39c;
+}
+
+.gesture-hud[data-kind="brightness"] .gesture-hud-fill {
+  background: currentColor;
+}
+
+.gesture-hud[data-kind="volume"] .gesture-hud-icon,
+.gesture-hud[data-kind="volume"] .gesture-hud-fill {
+  color: #b8e0ff;
+}
+
+.gesture-hud[data-kind="volume"] .gesture-hud-fill {
+  background: currentColor;
 }
 
 /* While holding, the big play button gets out of the way. */

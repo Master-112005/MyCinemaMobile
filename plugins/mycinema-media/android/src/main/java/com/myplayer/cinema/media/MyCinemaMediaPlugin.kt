@@ -2,6 +2,7 @@ package com.myplayer.cinema.media
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -63,13 +64,15 @@ import java.util.Locale
     permissions = [
         Permission(alias = "media", strings = [Manifest.permission.READ_MEDIA_VIDEO]),
         Permission(alias = "storage", strings = [Manifest.permission.READ_EXTERNAL_STORAGE])
-    ]
+    ],
+    requestCodes = [4107]
 )
 class MyCinemaMediaPlugin : Plugin() {
 
     companion object {
         private const val PREFS = "mycinema_media"
         private const val KEY_FOLDERS = "folders"
+        private const val DELETE_REQUEST_CODE = 4107
         private const val TREE_DEPTH = 8
         private const val THUMB_WIDTH = 480
         private const val THUMB_HEIGHT = 270
@@ -112,6 +115,13 @@ class MyCinemaMediaPlugin : Plugin() {
     private val worker = java.util.concurrent.Executors.newFixedThreadPool(4) { runnable ->
         Thread(runnable, "mycinema-media").apply { isDaemon = true }
     }
+
+    // A delete request on Android 11+ goes through a system confirmation
+    // dialog, so its PluginCall and pending document URIs wait here until
+    // handleOnActivityResult returns.
+    private var pendingDeleteCall: PluginCall? = null
+    private var pendingDeleteMedia: List<Uri> = emptyList()
+    private var pendingDeleteDocs: List<Uri> = emptyList()
 
     private val updateCache: File by lazy {
         File(context.cacheDir, "mycinema-updates").apply { mkdirs() }
@@ -300,6 +310,7 @@ class MyCinemaMediaPlugin : Plugin() {
     fun chooseFolders(call: PluginCall) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
         }
@@ -321,11 +332,19 @@ class MyCinemaMediaPlugin : Plugin() {
         try {
             context.contentResolver.takePersistableUriPermission(
                 uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         } catch (_: SecurityException) {
-            // Some providers hand out a non-persistable grant; the folder still
-            // works for this session.
+            // Read-only folders (or providers without persistable grants) still
+            // work for playback; they just cannot be deleted through the app.
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // The folder still works for this session.
+            }
         }
         val trees = savedTrees().toMutableSet()
         trees.add(uri.toString())
@@ -813,6 +832,169 @@ class MyCinemaMediaPlugin : Plugin() {
         channels == 6 -> "5.1"
         channels == 8 -> "7.1"
         else -> "$channels ch"
+    }
+
+    // ---------------------------------------------------------------- share / delete
+
+    /**
+     * Hand one or more content URIs to Android's share sheet. The chooser gets
+     * a temporary read grant through ClipData, so the receiving app can open
+     * MediaStore items and SAF documents without any extra permission.
+     */
+    @PluginMethod
+    fun shareVideos(call: PluginCall) {
+        val raw = call.getArray("uris")?.toList<String>() ?: emptyList()
+        val uris = raw.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        if (uris.isEmpty()) {
+            call.reject("uris is required")
+            return
+        }
+
+        val first = uris.first()
+        val mime = uris
+            .map { uri -> runCatching { context.contentResolver.getType(uri) }.getOrNull() }
+            .firstOrNull { !it.isNullOrBlank() }
+            ?: "video/*"
+
+        val share = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, first)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "video/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            }
+        }
+        val clip = ClipData.newUri(context.contentResolver, "videos", first)
+        for (index in 1 until uris.size) clip.addItem(ClipData.Item(uris[index]))
+        share.clipData = clip
+        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val chooser = Intent.createChooser(share, "Share videos").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        Handler(Looper.getMainLooper()).post {
+            try {
+                val activity = getActivity()
+                if (activity == null) {
+                    call.reject("no activity")
+                    return@post
+                }
+                activity.startActivity(chooser)
+                call.resolve(JSObject().put("shared", uris.size))
+            } catch (error: Exception) {
+                call.reject("could not open the share sheet", error)
+            }
+        }
+    }
+
+    /**
+     * Delete videos the user selected in the library.
+     *
+     * MediaStore items on Android 11+ go through `createDeleteRequest`, so the
+     * system shows its own confirmation dialog; SAF documents are removed with
+     * DocumentFile and only succeed when the folder grant includes write access.
+     * Resolves with `{ cancelled, deleted: [uri, ...] }` so the web layer knows
+     * exactly which cards to drop.
+     */
+    @PluginMethod
+    fun deleteVideos(call: PluginCall) {
+        val raw = call.getArray("uris")?.toList<String>() ?: emptyList()
+        val uris = raw.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        if (uris.isEmpty()) {
+            call.reject("uris is required")
+            return
+        }
+
+        val mediaUris = uris.filter { it.authority == MediaStore.AUTHORITY }
+        val documentUris = uris.filter { it.authority != MediaStore.AUTHORITY }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mediaUris.isNotEmpty()) {
+            if (pendingDeleteCall != null) {
+                call.reject("a delete request is already open")
+                return
+            }
+            val activity = getActivity()
+            if (activity == null) {
+                call.reject("no activity")
+                return
+            }
+            pendingDeleteCall = call
+            pendingDeleteMedia = mediaUris
+            pendingDeleteDocs = documentUris
+            try {
+                val request = MediaStore.createDeleteRequest(context.contentResolver, mediaUris)
+                activity.startIntentSenderForResult(
+                    request.intentSender,
+                    DELETE_REQUEST_CODE,
+                    null,
+                    0,
+                    0,
+                    0
+                )
+            } catch (error: Exception) {
+                pendingDeleteCall = null
+                pendingDeleteMedia = emptyList()
+                pendingDeleteDocs = emptyList()
+                call.reject("could not ask Android to delete these videos", error)
+            }
+            return
+        }
+
+        background {
+            val deleted = deleteUris(uris)
+            call.resolve(
+                JSObject()
+                    .put("cancelled", false)
+                    .put("deleted", JSArray().apply { deleted.forEach { put(it.toString()) } })
+            )
+        }
+    }
+
+    override fun handleOnActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.handleOnActivityResult(requestCode, resultCode, data)
+        if (requestCode != DELETE_REQUEST_CODE) return
+        val call = pendingDeleteCall ?: return
+        val mediaUris = pendingDeleteMedia
+        val documentUris = pendingDeleteDocs
+        pendingDeleteCall = null
+        pendingDeleteMedia = emptyList()
+        pendingDeleteDocs = emptyList()
+
+        if (resultCode != Activity.RESULT_OK) {
+            call.resolve(JSObject().put("cancelled", true).put("deleted", JSArray()))
+            return
+        }
+
+        // The system dialog already removed the MediaStore URIs; remove any SAF
+        // documents that were part of the same selection.
+        background {
+            val deleted = JSArray()
+            for (uri in mediaUris) deleted.put(uri.toString())
+            for (uri in deleteUris(documentUris)) deleted.put(uri.toString())
+            call.resolve(JSObject().put("cancelled", false).put("deleted", deleted))
+        }
+    }
+
+    private fun deleteUris(uris: List<Uri>): List<Uri> {
+        val deleted = ArrayList<Uri>()
+        for (uri in uris) {
+            val removed = try {
+                if (uri.authority == MediaStore.AUTHORITY) {
+                    context.contentResolver.delete(uri, null, null) > 0
+                } else {
+                    DocumentFile.fromSingleUri(context, uri)?.delete() ?: false
+                }
+            } catch (_: SecurityException) {
+                false
+            } catch (_: Exception) {
+                false
+            }
+            if (removed) deleted.add(uri)
+        }
+        return deleted
     }
 
     // ---------------------------------------------------------------- updates

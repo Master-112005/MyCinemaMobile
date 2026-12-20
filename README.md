@@ -21,7 +21,7 @@ www/                     the whole app — plain ES modules, no bundler
   css/                   base tokens, library, player
   js/
     app.js               bootstrap, history/back handling
-    library.js           shelves, search, settings sheet
+    library.js           shelves, search, selection, settings sheet
     player.js            playback, gestures, resume, subtitles
     core/                format, store, dom, icons, platform, toast, config, updates
     media/               provider selection, posters, subtitles, audio tracks, IndexedDB
@@ -85,8 +85,9 @@ You can also trigger it by hand from the **Actions** tab
 (*Verify and release APK* → *Run workflow*).
 
 `package.json` is the only version you edit. `scripts/sync-version.mjs` copies it
-to `APP_VERSION` in `www/js/core/config.js`, the static labels in `www/index.html`
-and `versionCode`/`versionName` in `android/app/build.gradle`. It runs
+to `APP_VERSION` in `www/js/core/config.js`, the static labels in `www/index.html`,
+the root version in `package-lock.json` and `versionCode`/`versionName` in
+`android/app/build.gradle`. It runs
 automatically on `npm start`, `npm run dev`, `npm run sync`, and in CI; to apply
 it by hand after a bump, run `npm run version:sync`.
 
@@ -152,16 +153,39 @@ a background thread.
   does not need it — it is there for tooling and self-hosted feeds, which can be
   pointed at with the `mycinema.updateFeed` key.
 
+## Selecting videos
+
+Press and hold a video card in the library to start selecting. Tap other cards
+to add or remove them; the close button (or Android Back) leaves selection mode.
+The top bar swaps to **Share** and **Delete** actions.
+
+- **Share** opens Android's share sheet with the selected videos, or the browser
+  share sheet for imported files when the browser supports sharing files.
+- **Delete** asks for confirmation, then removes the selected videos. On Android
+  11+ the system delete dialog confirms MediaStore items; videos from folders
+  added with the folder picker can be deleted when that folder grants write
+  access. In browser mode imported cards are removed from the session; the
+  original file on disk is untouched.
+
 ## Gestures
 
 | Gesture | Result |
 | --- | --- |
 | Tap | Show or hide the controls (or play/pause, if *Tap to play or pause* is on) |
 | Double tap left / right | −10 s / +10 s |
+| Swipe left / right | −10 s / +10 s |
+| Swipe up / down on the far left | Brighter / dimmer picture |
+| Swipe up / down on the far right | Louder / quieter |
 | **Press and hold right** | Keep playing at **2×** until the finger lifts |
 | **Press and hold left** | Rewind the picture at **2×**, then continue from there |
 | Drag the timeline | Scrub, frame-accurate preview |
-| Drag down on the video | Nothing — the player does not page away |
+| Vertical drag in the centre | Nothing — the player does not page away |
+
+The edge strips are the outer 16% of the screen on each side. Brightness is a
+filter on the picture itself (30%–200%, per session), since the WebView cannot
+reach the panel backlight; controls and subtitles stay fully readable. Volume
+follows the normal 0–100% (or 150% with boost on) range and is remembered. A
+pill at the top shows the current level while you drag.
 
 Holding the right half is YouTube-style fast-forward: playback never pauses and
 never jumps, it simply runs at 2× with sound (and returns to the speed chosen in

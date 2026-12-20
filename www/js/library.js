@@ -3,7 +3,7 @@
 import { $, clear, el, on, svg } from './core/dom.js';
 import { icon } from './core/icons.js';
 import { clamp, timeText } from './core/format.js';
-import { getResume, getResumeMap, getSettings, patchSettings, getScroll, setScroll } from './core/store.js';
+import { clearResume, getResume, getResumeMap, getSettings, patchSettings, getScroll, setScroll } from './core/store.js';
 import { APP_VERSION } from './core/config.js';
 import {
   cachedRelease,
@@ -20,6 +20,8 @@ import { getPoster } from './media/poster.js';
 import { isNativeSource, mediaSource } from './media/index.js';
 
 const POSTER_ROOT_MARGIN = '320px 0px';
+const LONG_PRESS_MS = 480;
+const LONG_PRESS_SLOP = 10;
 
 export function createLibraryView({ onPlay }) {
   const dom = {
@@ -32,9 +34,21 @@ export function createLibraryView({ onPlay }) {
     searchClose: $('#searchClose'),
     searchButton: $('#searchButton'),
     settingsButton: $('#settingsButton'),
+    selectionBar: $('#selectionBar'),
+    selectionClose: $('#selectionClose'),
+    selectionCount: $('#selectionCount'),
+    selectionShare: $('#selectionShare'),
+    selectionDelete: $('#selectionDelete'),
     sheet: $('#settingsSheet'),
     backdrop: $('#sheetBackdrop'),
     sheetClose: $('#sheetClose'),
+    confirmSheet: $('#confirmSheet'),
+    confirmTitle: $('#confirmTitle'),
+    confirmNote: $('#confirmNote'),
+    confirmClose: $('#confirmClose'),
+    confirmCancel: $('#confirmCancel'),
+    confirmDelete: $('#confirmDelete'),
+    confirmDeleteLabel: $('#confirmDeleteLabel'),
     addVideos: $('#addVideos'),
     addVideosLabel: $('#addVideosLabel'),
     refresh: $('#refreshLibrary'),
@@ -76,6 +90,10 @@ export function createLibraryView({ onPlay }) {
   let checkingUpdate = false;
   let installingUpdate = false;
   let updateSheetOpen = false;
+  let confirmOpen = false;
+  let pendingDelete = null;
+  let busyAction = '';
+  const selectedIds = new Set();
 
   // ---------- poster observer ----------
 
@@ -117,6 +135,72 @@ export function createLibraryView({ onPlay }) {
     if (!dataUrl || !img.isConnected) return;
     img.src = dataUrl;
     img.closest('.card')?.classList.add('has-thumb');
+  }
+
+  // ---------- selection ----------
+
+  function selectedItems() {
+    return items.filter((item) => selectedIds.has(item.id));
+  }
+
+  function pruneSelection() {
+    if (!selectedIds.size) return;
+    const known = new Set(items.map((item) => item.id));
+    for (const id of [...selectedIds]) {
+      if (!known.has(id)) selectedIds.delete(id);
+    }
+    if (!selectedIds.size) busyAction = '';
+  }
+
+  function applySelectionToCard(card) {
+    const id = card.dataset.itemId;
+    const active = selectedIds.size > 0;
+    const selected = selectedIds.has(id);
+    const title = card.dataset.title || 'video';
+    card.classList.toggle('is-selected', selected);
+    if (active) {
+      card.setAttribute('aria-pressed', String(selected));
+      card.setAttribute('aria-label', `${selected ? 'Deselect' : 'Select'} ${title}`);
+    } else {
+      card.removeAttribute('aria-pressed');
+      card.setAttribute('aria-label', `Play ${title}`);
+    }
+  }
+
+  function updateSelectionUi() {
+    const active = selectedIds.size > 0;
+    dom.topbar.classList.toggle('is-selecting', active);
+    dom.shelves.classList.toggle('is-selecting', active);
+    dom.selectionBar.hidden = !active;
+    if (active) {
+      dom.selectionCount.textContent = `${selectedIds.size} selected`;
+      dom.selectionShare.disabled = Boolean(busyAction);
+      dom.selectionDelete.disabled = Boolean(busyAction);
+    }
+    for (const card of dom.shelves.querySelectorAll('.card[data-item-id]')) {
+      applySelectionToCard(card);
+    }
+  }
+
+  function clearSelection() {
+    selectedIds.clear();
+    busyAction = '';
+    pendingDelete = null;
+    updateSelectionUi();
+  }
+
+  function enterSelection(id) {
+    if (!id || !items.some((item) => item.id === id)) return;
+    selectedIds.add(id);
+    haptic('medium');
+    updateSelectionUi();
+  }
+
+  function toggleSelection(id) {
+    if (!id) return;
+    if (selectedIds.has(id)) selectedIds.delete(id);
+    else selectedIds.add(id);
+    updateSelectionUi();
   }
 
   // ---------- rendering ----------
@@ -178,6 +262,7 @@ export function createLibraryView({ onPlay }) {
 
     const glyph = el('span', { class: 'card-glyph', html: icon('play') });
     const scrim = el('div', { class: 'card-scrim' });
+    const check = el('span', { class: 'card-check', 'aria-hidden': 'true', html: icon('check') });
 
     const meta = el(
       'div',
@@ -186,7 +271,7 @@ export function createLibraryView({ onPlay }) {
       el('small', { text: item.filename || '' })
     );
 
-    card.append(poster, scrim, glyph, meta);
+    card.append(poster, scrim, glyph, meta, check);
 
     if (item.duration) {
       card.append(el('span', { class: 'card-time', text: timeText(item.duration) }));
@@ -211,12 +296,59 @@ export function createLibraryView({ onPlay }) {
       card.classList.add('has-thumb');
     }
 
-    card.addEventListener('click', () => {
+    let pressTimer = 0;
+    let pressX = 0;
+    let pressY = 0;
+    let suppressClick = false;
+    const cancelPress = () => {
+      if (!pressTimer) return;
+      clearTimeout(pressTimer);
+      pressTimer = 0;
+    };
+
+    card.addEventListener('pointerdown', (event) => {
+      suppressClick = false;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (selectedIds.size > 0) return;
+      pressX = event.clientX;
+      pressY = event.clientY;
+      cancelPress();
+      // The library is built from real buttons, so wait out a scroll or tap
+      // before claiming the press as a selection gesture.
+      pressTimer = setTimeout(() => {
+        pressTimer = 0;
+        suppressClick = true;
+        enterSelection(item.id);
+      }, LONG_PRESS_MS);
+    });
+    card.addEventListener('pointermove', (event) => {
+      if (!pressTimer) return;
+      if (Math.hypot(event.clientX - pressX, event.clientY - pressY) > LONG_PRESS_SLOP) {
+        cancelPress();
+      }
+    });
+    card.addEventListener('pointerup', cancelPress);
+    card.addEventListener('pointercancel', cancelPress);
+    card.addEventListener('pointerleave', cancelPress);
+    card.addEventListener('contextmenu', (event) => event.preventDefault());
+
+    card.addEventListener('click', (event) => {
+      if (suppressClick) {
+        suppressClick = false;
+        event.preventDefault();
+        return;
+      }
       haptic('light');
+      if (selectedIds.size > 0) {
+        toggleSelection(item.id);
+        return;
+      }
       onPlay(item, buildQueue(options.queue || [item], item));
     });
 
     card.dataset.itemId = item.id;
+    card.dataset.title = item.title;
+    if (selectedIds.has(item.id)) card.classList.add('is-selected');
     return card;
   }
 
@@ -323,6 +455,7 @@ export function createLibraryView({ onPlay }) {
   }
 
   function render() {
+    pruneSelection();
     const list = visibleItems();
     const query = normalisedQuery();
 
@@ -361,6 +494,7 @@ export function createLibraryView({ onPlay }) {
     if (query) {
       status(`${list.length} ${list.length === 1 ? 'result' : 'results'} for “${searchTerm.trim()}”`, 1800);
     }
+    updateSelectionUi();
   }
 
   // ---------- data ----------
@@ -573,7 +707,7 @@ export function createLibraryView({ onPlay }) {
   }
 
   function openUpdateSheet() {
-    if (!updateRelease || updateSheetOpen) return;
+    if (!updateRelease || updateSheetOpen || confirmOpen) return;
     if (sheetOpen) {
       // The two sheets share one backdrop, so hand it over instead of stacking.
       sheetOpen = false;
@@ -602,7 +736,7 @@ export function createLibraryView({ onPlay }) {
       dom.updateSheet.hidden = true;
       // The settings sheet shares this backdrop; do not pull it out from under
       // a sheet the user opened during the 300 ms close animation.
-      if (!sheetOpen) dom.backdrop.hidden = true;
+      if (!sheetOpen && !confirmOpen) dom.backdrop.hidden = true;
     };
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
     else setTimeout(finish, 300);
@@ -658,7 +792,7 @@ export function createLibraryView({ onPlay }) {
   }
 
   function anySheetOpen() {
-    return sheetOpen || updateSheetOpen;
+    return sheetOpen || updateSheetOpen || confirmOpen;
   }
 
   function renderFolders() {
@@ -694,7 +828,7 @@ export function createLibraryView({ onPlay }) {
   }
 
   function openSheet() {
-    if (sheetOpen) return;
+    if (sheetOpen || confirmOpen) return;
     sheetOpen = true;
     haptic('light');
     dom.sheet.hidden = false;
@@ -708,6 +842,10 @@ export function createLibraryView({ onPlay }) {
   }
 
   function closeSheet() {
+    if (confirmOpen) {
+      closeConfirmSheet();
+      return;
+    }
     if (updateSheetOpen) {
       closeUpdateSheet();
       return;
@@ -719,10 +857,139 @@ export function createLibraryView({ onPlay }) {
     const finish = () => {
       if (sheetOpen) return;
       dom.sheet.hidden = true;
-      if (!updateSheetOpen) dom.backdrop.hidden = true;
+      if (!updateSheetOpen && !confirmOpen) dom.backdrop.hidden = true;
     };
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
     else setTimeout(finish, 300);
+  }
+
+  // ---------- share / delete selected ----------
+
+  async function shareSelection() {
+    if (busyAction) return;
+    const chosen = selectedItems();
+    if (!chosen.length) {
+      clearSelection();
+      return;
+    }
+    const source = mediaSource();
+    if (typeof source?.share !== 'function') {
+      status('Sharing is not available on this device.', 3000);
+      return;
+    }
+    busyAction = 'share';
+    updateSelectionUi();
+    try {
+      await source.share(chosen);
+      busyAction = '';
+      haptic('light');
+      clearSelection();
+    } catch (error) {
+      busyAction = '';
+      updateSelectionUi();
+      const name = String(error?.name || '');
+      const message = String(error?.message || '');
+      if (name === 'AbortError' || /cancel/i.test(message)) return;
+      status(message || 'Could not share the selected videos.', 3600);
+    }
+  }
+
+  function openDeleteConfirm() {
+    if (busyAction || confirmOpen || sheetOpen || updateSheetOpen) return;
+    const chosen = selectedItems();
+    if (!chosen.length) {
+      clearSelection();
+      return;
+    }
+    pendingDelete = chosen;
+    const count = chosen.length;
+    dom.confirmTitle.textContent = `Delete ${count} ${count === 1 ? 'video' : 'videos'}?`;
+    const where = isNativeSource() ? 'from this device' : 'from this library';
+    dom.confirmNote.textContent =
+      count === 1
+        ? `“${chosen[0].title}” will be removed ${where}. This cannot be undone.`
+        : `These ${count} videos will be removed ${where}. This cannot be undone.`;
+    dom.confirmDelete.disabled = false;
+    dom.confirmDeleteLabel.textContent = 'Delete';
+    haptic('light');
+    confirmOpen = true;
+    dom.confirmSheet.hidden = false;
+    dom.backdrop.hidden = false;
+    requestAnimationFrame(() => {
+      dom.confirmSheet.classList.add('is-open');
+      dom.backdrop.classList.add('is-open');
+    });
+  }
+
+  function closeConfirmSheet({ immediate = false } = {}) {
+    if (!confirmOpen) return;
+    if (busyAction === 'delete') return;
+    confirmOpen = false;
+    pendingDelete = null;
+    dom.confirmSheet.classList.remove('is-open');
+    if (!sheetOpen && !updateSheetOpen) dom.backdrop.classList.remove('is-open');
+    const finish = () => {
+      if (confirmOpen) return;
+      dom.confirmSheet.hidden = true;
+      if (!sheetOpen && !updateSheetOpen && !confirmOpen) dom.backdrop.hidden = true;
+    };
+    if (immediate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
+    else setTimeout(finish, 300);
+  }
+
+  async function deleteSelection() {
+    if (busyAction) return;
+    const chosen = pendingDelete || selectedItems();
+    if (!chosen.length) {
+      closeConfirmSheet();
+      return;
+    }
+    const source = mediaSource();
+    if (typeof source?.delete !== 'function') {
+      busyAction = '';
+      closeConfirmSheet({ immediate: true });
+      status('Deleting is not available here.', 3000);
+      return;
+    }
+    busyAction = 'delete';
+    dom.confirmDelete.disabled = true;
+    dom.confirmDeleteLabel.textContent = 'Deleting…';
+    updateSelectionUi();
+    try {
+      const result = await source.delete(chosen);
+      busyAction = '';
+      if (result?.cancelled) {
+        dom.confirmDelete.disabled = false;
+        dom.confirmDeleteLabel.textContent = 'Delete';
+        closeConfirmSheet();
+        updateSelectionUi();
+        return;
+      }
+      const deletedIds = Array.isArray(result?.deletedIds) ? result.deletedIds : [];
+      for (const id of deletedIds) clearResume(id);
+      closeConfirmSheet({ immediate: true });
+      selectedIds.clear();
+      try {
+        items = await source.list();
+      } catch {
+        const gone = new Set(deletedIds);
+        items = items.filter((item) => !gone.has(item.id));
+      }
+      render();
+      renderFolders();
+      const total = chosen.length;
+      const deleted = deletedIds.length;
+      if (deleted === 0) status('Could not delete the selected videos.', 3600);
+      else if (deleted < total) status(`Deleted ${deleted} of ${total} videos.`, 3600);
+      else status(`Deleted ${deleted} ${deleted === 1 ? 'video' : 'videos'}.`, 2400);
+    } catch (error) {
+      busyAction = '';
+      dom.confirmDelete.disabled = false;
+      dom.confirmDeleteLabel.textContent = 'Delete';
+      closeConfirmSheet({ immediate: true });
+      updateSelectionUi();
+      status(error?.message || 'Could not delete the selected videos.', 4000);
+    }
   }
 
   async function addVideos() {
@@ -784,6 +1051,16 @@ export function createLibraryView({ onPlay }) {
   on(dom.settingsButton, 'click', openSheet);
   on(dom.sheetClose, 'click', closeSheet);
   on(dom.backdrop, 'click', closeSheet);
+  on(dom.selectionClose, 'click', () => {
+    if (busyAction) return;
+    haptic('light');
+    clearSelection();
+  });
+  on(dom.selectionShare, 'click', () => void shareSelection());
+  on(dom.selectionDelete, 'click', openDeleteConfirm);
+  on(dom.confirmClose, 'click', () => closeConfirmSheet());
+  on(dom.confirmCancel, 'click', () => closeConfirmSheet());
+  on(dom.confirmDelete, 'click', () => void deleteSelection());
   on(dom.addVideos, 'click', addVideos);
   on(dom.refresh, 'click', refresh);
   on(dom.videoInput, 'change', (event) => handleFiles(event.target.files));
@@ -811,7 +1088,9 @@ export function createLibraryView({ onPlay }) {
   });
 
   on(document, 'keydown', (event) => {
-    if (event.key === 'Escape' && anySheetOpen()) closeSheet();
+    if (event.key !== 'Escape') return;
+    if (anySheetOpen()) closeSheet();
+    else if (selectedIds.size > 0 && !busyAction) clearSelection();
   });
 
   // ---------- public ----------
@@ -849,6 +1128,16 @@ export function createLibraryView({ onPlay }) {
     },
     isSheetOpen() {
       return anySheetOpen();
+    },
+    isSelecting() {
+      return selectedIds.size > 0;
+    },
+    closeSelection() {
+      if (confirmOpen) {
+        closeConfirmSheet();
+        return;
+      }
+      clearSelection();
     },
     closeSheet,
     checkUpdates,

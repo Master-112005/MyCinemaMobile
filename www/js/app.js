@@ -62,6 +62,10 @@ onBackButton(() => {
     library.closeSheet();
     return;
   }
+  if (library.isSelecting()) {
+    library.closeSelection();
+    return;
+  }
   // At the root there is nothing left to go back to.
   plugin('App')?.exitApp?.();
 });

@@ -100,6 +100,50 @@ export class FileProvider {
     this.#items = this.#items.filter((item) => item.id !== id);
   }
 
+  /** Share imported files through the system share sheet when the browser supports it. */
+  async share(items) {
+    const picked = (items || []).filter((item) => item?.file instanceof File);
+    if (!picked.length) throw new Error('These videos cannot be shared.');
+    if (typeof navigator.share !== 'function') {
+      throw new Error('Sharing is not available in this browser.');
+    }
+    const files = picked.map((item) => {
+      const name = item.filename || item.file.name || 'video.mp4';
+      try {
+        return new File([item.file], name, { type: item.file.type || 'video/mp4' });
+      } catch {
+        return item.file;
+      }
+    });
+    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files })) {
+      throw new Error('This browser cannot share video files.');
+    }
+    await navigator.share({
+      files,
+      title: picked.length === 1 ? picked[0].title : `${picked.length} videos`
+    });
+    return { shared: files.length };
+  }
+
+  /** Remove imported items from this session; the original file on disk is untouched. */
+  async delete(items) {
+    const ids = new Set((items || []).map((item) => item.id));
+    const removed = this.#items.filter((item) => ids.has(item.id));
+    this.#items = this.#items.filter((item) => !ids.has(item.id));
+    for (const item of removed) {
+      if (!item.url) continue;
+      if (item.objectUrl) {
+        try {
+          URL.revokeObjectURL(item.url);
+        } catch {
+          /* ignore */
+        }
+      }
+      this.#urls = this.#urls.filter((url) => url !== item.url);
+    }
+    return { deletedIds: removed.map((item) => item.id), cancelled: false };
+  }
+
   clear() {
     for (const url of this.#urls) {
       try {

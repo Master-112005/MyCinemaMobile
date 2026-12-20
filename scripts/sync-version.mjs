@@ -8,6 +8,7 @@
 //                           the release tag on GitHub
 //   www/index.html          the static "Version x.y.z" labels, shown before
 //                           the JavaScript boots
+//   package-lock.json       the root version npm records for the package
 //   android/app/build.gradle  versionCode/versionName for local Gradle builds
 //                           (CI re-applies these for real releases)
 //
@@ -57,6 +58,17 @@ patch('www/js/core/config.js', (source) =>
 patch('www/index.html', (source) => {
   const next = source.replace(/Version \d+\.\d+\.\d+/g, `Version ${version}`);
   return next.includes(`Version ${version}`) ? next : null;
+});
+
+patch('package-lock.json', (source) => {
+  // Only the root package carries the app version; dependency entries have
+  // their own `version` fields and must not be touched.
+  const root = /^(\{\s*\n\s*"name":\s*"[^"]*",\s*\n\s*"version":\s*")[^"]*(")/.exec(source);
+  const pkg = /\n(\s*"":\s*\{\s*\n\s*"name":\s*"[^"]*",\s*\n\s*"version":\s*")[^"]*(")/.exec(source);
+  if (!root || !pkg) return null;
+  return source
+    .replace(root[0], `${root[1]}${version}${root[2]}`)
+    .replace(pkg[0], `\n${pkg[1]}${version}${pkg[2]}`);
 });
 
 patch('android/app/build.gradle', (source) => {

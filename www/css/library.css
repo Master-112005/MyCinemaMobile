@@ -63,6 +63,107 @@
   flex: none;
 }
 
+/* ---------- selection mode (long-press a card) ---------- */
+
+.topbar.is-selecting {
+  border-bottom-color: var(--hair);
+  background: rgba(10, 11, 14, 0.93);
+}
+
+.topbar.is-selecting .brand,
+.topbar.is-selecting .topbar-actions {
+  display: none;
+}
+
+.selection-bar {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: selection-in 0.2s var(--ease-out) both;
+}
+
+.selection-bar[hidden] {
+  display: none;
+}
+
+@keyframes selection-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.selection-count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.selection-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.selection-action {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 0.16s, transform 0.16s var(--ease), opacity 0.16s;
+}
+
+.selection-action svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.selection-action:active {
+  transform: scale(0.95);
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.selection-action.is-danger {
+  border-color: rgba(255, 112, 112, 0.32);
+  background: rgba(255, 86, 86, 0.14);
+  color: #ffb4b4;
+}
+
+.selection-action.is-danger:active {
+  background: rgba(255, 86, 86, 0.24);
+}
+
+.selection-action:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
 /* ---------- update banner ---------- */
 
 .update-bar {
@@ -377,12 +478,78 @@
   background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.02));
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   text-align: left;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   transition: transform 0.22s var(--ease), border-color 0.22s, box-shadow 0.22s;
 }
 
 .card:active {
   transform: scale(0.976);
   border-color: rgba(255, 255, 255, 0.3);
+}
+
+.card.is-selected,
+.card.is-selected:active {
+  border-color: rgba(255, 255, 255, 0.86);
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.32),
+    0 10px 24px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.card-check {
+  position: absolute;
+  z-index: 5;
+  top: 10px;
+  left: 10px;
+  width: 25px;
+  height: 25px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  border-radius: 50%;
+  background: rgba(8, 9, 11, 0.48);
+  color: #0b0c0f;
+  opacity: 0;
+  transform: scale(0.76);
+  pointer-events: none;
+  transition: opacity 0.18s, transform 0.18s var(--ease), background 0.18s, border-color 0.18s;
+}
+
+.card-check svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+
+.shelves.is-selecting .card-check {
+  opacity: 1;
+  transform: none;
+}
+
+.card.is-selected .card-check {
+  border-color: #fff;
+  background: #fff;
+}
+
+.card.is-selected .card-check svg {
+  opacity: 1;
+}
+
+.shelves.is-selecting .card-glyph {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.82);
+}
+
+.shelves.is-selecting .card:active {
+  transform: scale(0.972);
 }
 
 .card-poster {
@@ -904,6 +1071,23 @@ body.player-open .status {
   color: var(--muted);
   font-size: 11.5px;
   line-height: 1.5;
+}
+
+.confirm-note {
+  padding: 2px 6px 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.primary-action.is-danger {
+  border-color: rgba(255, 132, 132, 0.58);
+  background-image: linear-gradient(145deg, rgba(238, 86, 86, 0.82), rgba(170, 38, 38, 0.72));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 8px 22px rgba(0, 0, 0, 0.3);
+}
+
+.primary-action:disabled {
+  opacity: 0.55;
 }
 
 /* ---------- update sheet ---------- */

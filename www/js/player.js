@@ -85,6 +85,10 @@ export function createPlayerView({ onRequestClose }) {
     fastSeek: $('#fastSeek'),
     fastSeekIcon: $('#fastSeekIcon'),
     fastSeekTime: $('#fastSeekTime'),
+    gestureHud: $('#gestureHud'),
+    gestureHudIcon: $('#gestureHudIcon'),
+    gestureHudFill: $('#gestureHudFill'),
+    gestureHudValue: $('#gestureHudValue'),
     sheet: $('#playerSheet'),
     sheetTitle: $('#playerSheetTitle'),
     sheetBackdrop: $('#playerSheetBackdrop'),
@@ -533,14 +537,17 @@ export function createPlayerView({ onRequestClose }) {
   on(dom.seek, 'pointercancel', finishSeek);
   on(dom.seek, 'lostpointercapture', finishSeek);
 
-  // ---------- tap, double-tap, press & hold ----------
+  // ---------- tap, double-tap, swipe and press & hold ----------
   //
-  //   tap                → show/hide the controls (or play/pause, per settings)
-  //   double tap         → ±10 s, on the half that was tapped
-  //   press & hold right → keep playing, but at 2× until the finger lifts
-  //                        (YouTube-style fast-forward: no pause, no seek jump)
-  //   press & hold left  → rewind the picture at 2× while the finger stays down,
-  //                        then continue from the new position on release
+  //   tap                         → show/hide the controls (or play/pause, per settings)
+  //   double tap                  → ±10 s, on the half that was tapped
+  //   swipe right / left          → +10 s / −10 s
+  //   swipe up / down, far left   → brighter / dimmer picture
+  //   swipe up / down, far right  → louder / quieter
+  //   press & hold right          → keep playing, but at 2× until the finger lifts
+  //                                 (YouTube-style fast-forward: no pause, no seek jump)
+  //   press & hold left           → rewind the picture at 2× while the finger stays down,
+  //                                 then continue from the new position on release
 
   const HOLD_DELAY = 300; // ms a press must last before it becomes a hold
   const HOLD_RATE = 2; // playback multiplier while holding
@@ -549,13 +556,87 @@ export function createPlayerView({ onRequestClose }) {
   const HOLD_STEP = 0.2; // smallest rewind seek applied, in seconds
   const HOLD_PAINT = 100; // ms between timeline refreshes while holding
 
+  const SWIPE_SLOP = 14; // px a drag travels before it is classified
+  const SWIPE_SEEK = 52; // horizontal px a swipe needs to commit a ±10 s jump
+  const EDGE_RATIO = 0.16; // far-left / far-right share of the stage that is an edge strip
+  const EDGE_TRAVEL = 0.6; // fraction of the stage height for a full edge sweep
+  const BRIGHTNESS_MIN = 0.3;
+  const BRIGHTNESS_MAX = 2;
+  const HUD_LINGER = 650; // ms the gesture readout lingers after the finger lifts
+
   let hold = null;
+  // Single finger tracked from touchdown; decides between swipe-seek, an edge
+  // brightness/volume drag and the press & hold above.
+  let swipe = null;
+  let brightness = 1;
   let suppressTapUntil = 0;
   let tapCount = 0;
+  let gestureHudTimer = 0;
 
   function stageSide(event) {
     const rect = dom.stage.getBoundingClientRect();
     return event.clientX < rect.left + rect.width / 2 ? -1 : 1;
+  }
+
+  /** Which edge strip a touch starts in: 'brightness' (far left), 'volume' (far right) or 'center'. */
+  function stageZone(event) {
+    const rect = dom.stage.getBoundingClientRect();
+    if (!rect.width) return 'center';
+    const ratio = (event.clientX - rect.left) / rect.width;
+    if (ratio <= EDGE_RATIO) return 'brightness';
+    if (ratio >= 1 - EDGE_RATIO) return 'volume';
+    return 'center';
+  }
+
+  function applyBrightness() {
+    // The WebView cannot reach the panel backlight, so brightness is a filter
+    // on the picture itself — controls and subtitles stay fully readable.
+    dom.video.style.filter = brightness === 1 ? '' : `brightness(${brightness.toFixed(2)})`;
+  }
+
+  function paintGestureHud(kind) {
+    if (!dom.gestureHud) return;
+    clearTimeout(gestureHudTimer);
+    const isBrightness = kind === 'brightness';
+    const fill = isBrightness
+      ? (brightness - BRIGHTNESS_MIN) / (BRIGHTNESS_MAX - BRIGHTNESS_MIN)
+      : volumeLevel / Math.max(1, maxVolume());
+    dom.gestureHud.hidden = false;
+    dom.gestureHud.dataset.kind = kind;
+    dom.gestureHudIcon.innerHTML = icon(
+      isBrightness ? 'brightness' : muted || volumeLevel <= 0 ? 'mute' : 'volume'
+    );
+    dom.gestureHudFill.style.width = `${clamp(fill, 0, 1) * 100}%`;
+    dom.gestureHudValue.textContent = `${Math.round(isBrightness ? brightness * 100 : volumeLevel)}%`;
+  }
+
+  function hideGestureHud(linger = HUD_LINGER) {
+    clearTimeout(gestureHudTimer);
+    gestureHudTimer = setTimeout(() => {
+      if (dom.gestureHud) dom.gestureHud.hidden = true;
+    }, linger);
+  }
+
+  function dragEdgeTo(clientY) {
+    if (!swipe) return;
+    // Upward drag increases, downward decreases. A full sweep is EDGE_TRAVEL
+    // of the stage height, so the same finger travel means the same change on
+    // every screen size.
+    const travel = Math.max(120, swipe.rectHeight * EDGE_TRAVEL);
+    const ratio = clamp((swipe.startY - clientY) / travel, -1, 1);
+    if (swipe.zone === 'brightness') {
+      brightness = clamp(
+        swipe.startBrightness + ratio * (BRIGHTNESS_MAX - BRIGHTNESS_MIN),
+        BRIGHTNESS_MIN,
+        BRIGHTNESS_MAX
+      );
+      applyBrightness();
+      paintGestureHud('brightness');
+    } else {
+      const max = maxVolume();
+      setVolume(clamp(swipe.startVolume + ratio * max, 0, max), { persist: false });
+      paintGestureHud('volume');
+    }
   }
 
   function beginHold() {
@@ -568,6 +649,7 @@ export function createPlayerView({ onRequestClose }) {
     }
 
     hold.active = true;
+    if (swipe) swipe.mode = 'hold';
     hold.base = current;
     hold.applied = current;
     hold.startedAt = performance.now();
@@ -667,68 +749,146 @@ export function createPlayerView({ onRequestClose }) {
     showControls();
   }
 
-  function abandonHold() {
-    if (!hold) return;
-    clearTimeout(hold.timer);
-    if (hold.active) endHold();
-    else hold = null;
+  /** Drop whatever gesture is in flight (pointer cancelled, app hidden, view closed). */
+  function abandonGesture() {
+    if (hold) {
+      clearTimeout(hold.timer);
+      if (hold.active) endHold({ resume: false });
+      hold = null;
+    }
+    if (!swipe) return;
+    const { mode } = swipe;
+    swipe = null;
+    if (mode === 'volume') settings = patchSettings({ volume: volumeLevel });
+    if (mode === 'brightness' || mode === 'volume') hideGestureHud(0);
   }
 
   on(dom.stage, 'pointerdown', (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    if (hold || !Number.isFinite(dom.video.duration) || dom.video.ended) return;
+    if (hold || swipe) return;
 
-    const direction = stageSide(event);
-    hold = {
-      active: false,
-      direction,
+    const rect = dom.stage.getBoundingClientRect();
+    swipe = {
+      pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      pointerId: event.pointerId,
-      timer: 0,
-      raf: 0,
-      base: 0,
-      applied: 0,
-      startedAt: 0,
-      lastPaint: 0,
-      wasPlaying: false,
-      playing: false
+      rectHeight: rect.height || 1,
+      zone: stageZone(event),
+      // null until classified: 'seek' | 'brightness' | 'volume' | 'hold' | 'dead'
+      mode: null,
+      startBrightness: brightness,
+      startVolume: volumeLevel
     };
     try {
       dom.stage.setPointerCapture(event.pointerId);
     } catch {
       /* capture is a nicety, not a requirement */
     }
-    hold.timer = setTimeout(beginHold, HOLD_DELAY);
+
+    // Press & hold needs a seekable video; swipes also work on a finished one.
+    if (Number.isFinite(dom.video.duration) && !dom.video.ended) {
+      hold = {
+        active: false,
+        direction: stageSide(event),
+        startX: event.clientX,
+        startY: event.clientY,
+        pointerId: event.pointerId,
+        timer: 0,
+        raf: 0,
+        base: 0,
+        applied: 0,
+        startedAt: 0,
+        lastPaint: 0,
+        wasPlaying: false,
+        playing: false
+      };
+      hold.timer = setTimeout(beginHold, HOLD_DELAY);
+    }
   });
 
   on(dom.stage, 'pointermove', (event) => {
-    if (!hold || event.pointerId !== hold.pointerId) return;
-    const dx = Math.abs(event.clientX - hold.startX);
-    const dy = Math.abs(event.clientY - hold.startY);
+    if (!swipe || event.pointerId !== swipe.pointerId) return;
+    const dx = event.clientX - swipe.startX;
+    const dy = event.clientY - swipe.startY;
+    const adx = Math.abs(dx);
+    const ady = Math.abs(dy);
 
-    if (!hold.active) {
-      // A swipe before the timer fires is not a hold.
-      if (dx > HOLD_SLOP || dy > HOLD_SLOP) abandonHold();
+    if (hold?.active) {
+      // An active hold owns the finger until release, unless it wanders away.
+      if (ady > HOLD_ABORT) {
+        swipe.mode = 'dead';
+        endHold();
+      }
       return;
     }
-    if (dy > HOLD_ABORT) endHold();
+
+    if (swipe.mode === 'brightness' || swipe.mode === 'volume') {
+      dragEdgeTo(event.clientY);
+      return;
+    }
+    if (swipe.mode) return; // 'seek' (commits on release), 'hold' pending or 'dead'
+
+    if (adx <= SWIPE_SLOP && ady <= SWIPE_SLOP) return;
+
+    // Movement before the hold timer fires turns the press into a swipe.
+    if (hold) {
+      clearTimeout(hold.timer);
+      hold = null;
+    }
+
+    if (swipe.zone !== 'center' && ady >= adx) {
+      swipe.mode = swipe.zone;
+      dragEdgeTo(event.clientY);
+    } else if (adx > ady) {
+      swipe.mode = 'seek';
+    } else {
+      swipe.mode = 'dead';
+    }
   });
 
   on(dom.stage, 'pointerup', (event) => {
-    if (!hold || event.pointerId !== hold.pointerId) return;
-    clearTimeout(hold.timer);
-    if (hold.active) {
-      // Swallow the click that a held press still generates.
-      suppressTapUntil = performance.now() + 700;
-      endHold();
+    if (!swipe || event.pointerId !== swipe.pointerId) return;
+    const sw = swipe;
+    swipe = null;
+
+    if (hold) {
+      clearTimeout(hold.timer);
+      if (hold.active) {
+        // Swallow the click that a held press still generates.
+        suppressTapUntil = performance.now() + 700;
+        endHold();
+        return;
+      }
+      hold = null;
+    }
+
+    if (sw.mode === 'seek') {
+      // Any real drag is not a tap, even when it was too short to jump.
+      suppressTapUntil = performance.now() + 500;
+      const dx = event.clientX - sw.startX;
+      if (Math.abs(dx) >= SWIPE_SEEK) {
+        const forward = dx > 0;
+        flash(forward ? dom.flashRight : dom.flashLeft);
+        seekBy(forward ? 10 : -10, { feedback: false });
+      }
       return;
     }
-    hold = null;
+
+    if (sw.mode === 'brightness' || sw.mode === 'volume') {
+      suppressTapUntil = performance.now() + 500;
+      if (sw.mode === 'volume') settings = patchSettings({ volume: volumeLevel });
+      hideGestureHud();
+      return;
+    }
+
+    if (sw.mode === 'dead') {
+      suppressTapUntil = performance.now() + 500;
+    }
+    // No movement worth acting on: let the click become a tap/double-tap.
   });
 
-  on(dom.stage, 'pointercancel', abandonHold);
-  on(dom.stage, 'lostpointercapture', abandonHold);
+  on(dom.stage, 'pointercancel', abandonGesture);
+  on(dom.stage, 'lostpointercapture', abandonGesture);
   on(dom.stage, 'contextmenu', (event) => event.preventDefault());
   on(dom.stage, 'dragstart', (event) => event.preventDefault());
 
@@ -1298,7 +1458,7 @@ export function createPlayerView({ onRequestClose }) {
 
   on(document, 'visibilitychange', () => {
     if (document.hidden) {
-      abandonHold();
+      abandonGesture();
       persistPosition(true);
     } else if (open) {
       // Coming back from the home screen or the installer: restore immersive
@@ -1356,7 +1516,7 @@ export function createPlayerView({ onRequestClose }) {
   async function closeSelf() {
     if (!open) return;
     openToken += 1;
-    abandonHold();
+    abandonGesture();
     clearTimeout(tapTimer);
     tapCount = 0;
     persistPosition(true);

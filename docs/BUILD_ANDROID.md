@@ -78,8 +78,9 @@ local SDK is required: every push runs the checks and builds
 `master` publish a GitHub release with those files attached (only when
 `v<version>` does not exist yet). See the README for the details; the only input
 is the `version` field in `package.json`, which `npm run version:sync` copies
-into `APP_VERSION` in `www/js/core/config.js`, the labels in `www/index.html`
-and Gradle's `versionCode`/`versionName`. The verify job runs that script, so
+into `APP_VERSION` in `www/js/core/config.js`, the labels in `www/index.html`,
+the root version in `package-lock.json` and Gradle's
+`versionCode`/`versionName`. The verify job runs that script, so
 the copies can never drift from `package.json`.
 
 ## 3. What is already configured

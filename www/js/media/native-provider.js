@@ -169,6 +169,33 @@ export class NativeProvider {
     }
   }
 
+  /** Send the selected content:// URIs to Android's share sheet. */
+  async share(items) {
+    const uris = (items || []).map((item) => item.uri).filter(Boolean);
+    if (!uris.length) throw new Error('These videos cannot be shared.');
+    if (typeof this.#api.shareVideos !== 'function') {
+      throw new Error('Sharing needs an updated MyCinema build.');
+    }
+    await this.#api.shareVideos({ uris });
+    return { shared: uris.length };
+  }
+
+  /** Delete selected videos from the device (Android 11+ asks for confirmation). */
+  async delete(items) {
+    const targets = (items || []).filter((item) => item.uri);
+    if (!targets.length) throw new Error('These videos cannot be deleted.');
+    if (typeof this.#api.deleteVideos !== 'function') {
+      throw new Error('Deleting needs an updated MyCinema build.');
+    }
+    const result = await this.#api.deleteVideos({ uris: targets.map((item) => item.uri) });
+    if (result?.cancelled) return { deletedIds: [], cancelled: true };
+    const deletedUris = new Set(Array.isArray(result?.deleted) ? result.deleted : []);
+    const deletedIds = targets
+      .filter((item) => deletedUris.has(item.uri))
+      .map((item) => item.id);
+    return { deletedIds, cancelled: false };
+  }
+
   posterUrl(item) {
     // Only a real thumbnail URL is usable in an <img>. `streamUrl` for native
     // items is a `content://` URI (or an unresolved stream), which the WebView

@@ -37,6 +37,22 @@
           <span data-icon="settings"></span>
         </button>
       </div>
+      <div class="selection-bar" id="selectionBar" hidden>
+        <button class="icon-button" id="selectionClose" type="button" aria-label="Cancel selection">
+          <span data-icon="close"></span>
+        </button>
+        <strong class="selection-count" id="selectionCount" aria-live="polite">1 selected</strong>
+        <div class="selection-actions">
+          <button class="selection-action" id="selectionShare" type="button" aria-label="Share selected videos">
+            <span data-icon="share"></span>
+            <span>Share</span>
+          </button>
+          <button class="selection-action is-danger" id="selectionDelete" type="button" aria-label="Delete selected videos">
+            <span data-icon="trash"></span>
+            <span>Delete</span>
+          </button>
+        </div>
+      </div>
     </header>
 
     <div class="update-bar" id="updateBar" hidden>
@@ -118,7 +134,7 @@
         <span class="setting-icon" data-icon="download"></span>
         <span class="setting-copy">
           <strong>App updates</strong>
-          <small id="updateStatus">Version 1.1.7</small>
+          <small id="updateStatus">Version 1.1.8</small>
         </span>
         <button class="ghost-action" id="checkUpdates" type="button">Check</button>
       </div>
@@ -137,9 +153,30 @@
 
       <div class="about-card">
         <div class="about-name">MyCinema Mobile</div>
-        <div class="about-version" id="versionLabel">Version 1.1.7</div>
+        <div class="about-version" id="versionLabel">Version 1.1.8</div>
         <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
       </div>
+    </div>
+  </section>
+
+  <!-- ============================ DELETE CONFIRM ============================ -->
+  <section class="sheet" id="confirmSheet" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" hidden>
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <header class="sheet-header">
+      <h2 id="confirmTitle">Delete videos?</h2>
+      <button class="icon-button" id="confirmClose" type="button" aria-label="Cancel">
+        <span data-icon="close"></span>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <p class="confirm-note" id="confirmNote"></p>
+    </div>
+    <div class="sheet-footer">
+      <button class="ghost-action" id="confirmCancel" type="button">Cancel</button>
+      <button class="primary-action is-danger" id="confirmDelete" type="button">
+        <span data-icon="trash"></span>
+        <span id="confirmDeleteLabel">Delete</span>
+      </button>
     </div>
   </section>
 
@@ -196,6 +233,12 @@
         <span class="fast-seek-icon" id="fastSeekIcon"></span>
         <span class="fast-seek-rate">2&times;</span>
         <span class="fast-seek-time" id="fastSeekTime">0:00</span>
+      </div>
+
+      <div class="gesture-hud" id="gestureHud" aria-hidden="true" hidden>
+        <span class="gesture-hud-icon" id="gestureHudIcon"></span>
+        <span class="gesture-hud-bar"><span class="gesture-hud-fill" id="gestureHudFill"></span></span>
+        <span class="gesture-hud-value" id="gestureHudValue">100%</span>
       </div>
 
       <header class="player-top">
