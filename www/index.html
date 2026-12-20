@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="css/base.css">
   <link rel="stylesheet" href="css/library.css">
   <link rel="stylesheet" href="css/player.css">
+  <link rel="stylesheet" href="css/settings.css">
 </head>
 <body>
   <div class="ambient ambient-one"></div>
@@ -96,96 +97,115 @@
       </button>
     </header>
     <div class="sheet-body" id="sheetBody">
-      <div class="setting-row">
-        <span class="setting-icon" data-icon="folderPlus"></span>
-        <span class="setting-copy">
-          <strong>Video folders</strong>
-          <small>Add or manage library folders</small>
-        </span>
-        <button class="ghost-action" id="addVideos" type="button">
-          <span id="addVideosLabel">Add folder</span>
-        </button>
-      </div>
+      <section class="settings-section" aria-labelledby="setTitleLibrary">
+        <h3 class="settings-title" id="setTitleLibrary">Library</h3>
+        <div class="setting-list">
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="folderPlus"></span>
+            <span class="setting-copy">
+              <strong>Video folders</strong>
+              <small>Choose where MyCinema looks for videos</small>
+            </span>
+            <button class="ghost-action" id="addVideos" type="button">
+              <span id="addVideosLabel">Add folder</span>
+            </button>
+          </div>
 
-      <div class="folder-list" id="folderList" hidden></div>
+          <div class="folder-list" id="folderList" hidden></div>
 
-      <div class="setting-row">
-        <span class="setting-icon" data-icon="refresh"></span>
-        <span class="setting-copy">
-          <strong>Refresh library</strong>
-          <small>Rescan added folders</small>
-        </span>
-        <button class="ghost-action" id="refreshLibrary" type="button">Refresh</button>
-      </div>
-
-      <div class="setting-row">
-        <span class="setting-icon" data-icon="playCircle"></span>
-        <span class="setting-copy">
-          <strong>Tap video to play or pause</strong>
-          <small>One tap toggles playback instead of revealing the controls</small>
-        </span>
-        <label class="switch">
-          <input id="tapToggle" type="checkbox" role="switch" aria-label="Tap video to play or pause">
-          <span></span>
-        </label>
-      </div>
-
-      <div class="setting-group" data-section="captions">
-        <div class="setting-row">
-          <span class="setting-icon" data-icon="subtitles"></span>
-          <span class="setting-copy">
-            <strong>Captions</strong>
-            <small id="settingsSubtitleState">Bottom &middot; Medium</small>
-          </span>
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="refresh"></span>
+            <span class="setting-copy">
+              <strong>Refresh library</strong>
+              <small>Scan your folders for new videos</small>
+            </span>
+            <button class="ghost-action" id="refreshLibrary" type="button">Refresh</button>
+          </div>
         </div>
-        <div class="setting-options" id="settingsSubtitlePositionOptions" role="group" aria-label="Subtitle position"></div>
-        <div class="setting-options" id="settingsSubtitleSizeOptions" role="group" aria-label="Subtitle text size"></div>
-      </div>
+      </section>
 
-      <div class="setting-group" data-section="live-captions">
-        <div class="setting-row">
-          <span class="setting-icon" data-icon="subtitles"></span>
-          <span class="setting-copy">
-            <strong>Live captions</strong>
-            <small id="settingsCaptionState">Off</small>
-          </span>
+      <section class="settings-section" aria-labelledby="setTitlePlayback">
+        <h3 class="settings-title" id="setTitlePlayback">Playback</h3>
+        <div class="setting-list">
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="playCircle"></span>
+            <span class="setting-copy">
+              <strong>Tap to play or pause</strong>
+              <small>A single tap on the video toggles playback instead of showing the controls</small>
+            </span>
+            <label class="switch">
+              <input id="tapToggle" type="checkbox" role="switch" aria-label="Tap video to play or pause">
+              <span></span>
+            </label>
+          </div>
         </div>
-        <div class="setting-options" id="settingsCaptionModeOptions" role="group" aria-label="Live caption mode"></div>
-        <div class="setting-options" id="settingsCaptionModelOptions" role="group" aria-label="Live caption model" hidden></div>
-        <p class="setting-hint" id="settingsCaptionHint" hidden></p>
-        <div class="caption-download" id="settingsCaptionDownloadRow" hidden>
-          <span class="setting-copy"><small id="settingsCaptionDownloadText"></small></span>
-          <button class="ghost-action" id="settingsCaptionDownload" type="button">Download</button>
-          <div class="caption-progress" hidden><span id="settingsCaptionProgress"></span></div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="setTitleCaptions">
+        <h3 class="settings-title" id="setTitleCaptions">Captions</h3>
+
+        <div class="setting-group" data-section="captions">
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="subtitles"></span>
+            <span class="setting-copy">
+              <strong>Subtitle appearance</strong>
+              <small id="settingsSubtitleState">Bottom &middot; Medium</small>
+            </span>
+          </div>
+          <div class="setting-options segmented" id="settingsSubtitlePositionOptions" data-label="Position" role="group" aria-label="Subtitle position"></div>
+          <div class="setting-options segmented" id="settingsSubtitleSizeOptions" data-label="Text size" role="group" aria-label="Subtitle text size"></div>
         </div>
-      </div>
 
-      <div class="setting-row">
-        <span class="setting-icon" data-icon="download"></span>
-        <span class="setting-copy">
-          <strong>App updates</strong>
-          <small id="updateStatus">Version 1.2.0</small>
-        </span>
-        <button class="ghost-action" id="checkUpdates" type="button">Check</button>
-      </div>
+        <div class="setting-group" data-section="live-captions">
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="subtitles"></span>
+            <span class="setting-copy">
+              <strong>Live captions</strong>
+              <small id="settingsCaptionState">Off</small>
+            </span>
+          </div>
+          <div class="setting-options choice-list" id="settingsCaptionModeOptions" data-label="Language" role="group" aria-label="Live caption mode"></div>
+          <div class="setting-options choice-list" id="settingsCaptionModelOptions" data-label="Model" role="group" aria-label="Live caption model" hidden></div>
+          <p class="setting-hint" id="settingsCaptionHint" hidden></p>
+          <div class="caption-download" id="settingsCaptionDownloadRow" hidden>
+            <span class="setting-copy"><small id="settingsCaptionDownloadText"></small></span>
+            <button class="ghost-action" id="settingsCaptionDownload" type="button">Download</button>
+            <div class="caption-progress" hidden><span id="settingsCaptionProgress"></span></div>
+          </div>
+        </div>
+      </section>
 
-      <div class="setting-row">
-        <span class="setting-icon" data-icon="refresh"></span>
-        <span class="setting-copy">
-          <strong>Check for updates automatically</strong>
-          <small>Asks GitHub on launch; no personal data is sent</small>
-        </span>
-        <label class="switch">
-          <input id="autoUpdateToggle" type="checkbox" role="switch" aria-label="Check for updates automatically">
-          <span></span>
-        </label>
-      </div>
+      <section class="settings-section" aria-labelledby="setTitleApp">
+        <h3 class="settings-title" id="setTitleApp">App</h3>
+        <div class="setting-list">
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="download"></span>
+            <span class="setting-copy">
+              <strong>App updates</strong>
+              <small id="updateStatus">Version 1.2.0</small>
+            </span>
+            <button class="ghost-action" id="checkUpdates" type="button">Check</button>
+          </div>
 
-      <div class="about-card">
-        <div class="about-name">MyCinema Mobile</div>
-        <div class="about-version" id="versionLabel">Version 1.2.0</div>
-        <p>Local video, nothing else. Your library is read on this device and never uploaded.</p>
-      </div>
+          <div class="setting-row">
+            <span class="setting-icon" data-icon="refresh"></span>
+            <span class="setting-copy">
+              <strong>Check on launch</strong>
+              <small>Looks for a new version when the app opens. No personal data is sent.</small>
+            </span>
+            <label class="switch">
+              <input id="autoUpdateToggle" type="checkbox" role="switch" aria-label="Check for updates automatically">
+              <span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="about-card">
+          <div class="about-name">MyCinema Mobile</div>
+          <div class="about-version" id="versionLabel">Version 1.2.0</div>
+          <p>Your videos are read and played on this device. Nothing is uploaded.</p>
+        </div>
+      </section>
     </div>
   </section>
 
@@ -372,28 +392,12 @@
       </header>
       <div class="sheet-body">
         <div class="sheet-grid">
-          <div class="setting-group" data-section="volume" id="volumeGroup">
-            <div class="setting-row">
-              <span class="setting-icon" data-icon="volume"></span>
-              <span class="setting-copy">
-                <strong>Volume above 100%</strong>
-                <small>Boost up to 150% &mdash; may distort audio</small>
-              </span>
-              <label class="switch">
-                <input id="volumeBoostToggle" type="checkbox" role="switch"
-                       aria-label="Allow volume above 100 percent">
-                <span></span>
-              </label>
-            </div>
-            <p class="setting-hint" id="volumeState">Volume 100% &middot; boost off</p>
-          </div>
-
           <div class="setting-group" data-section="speed">
             <div class="setting-row">
               <span class="setting-icon" data-icon="speed"></span>
-              <span class="setting-copy"><strong>Speed</strong><small>Playback rate</small></span>
+              <span class="setting-copy"><strong>Speed</strong><small>How fast the video plays</small></span>
             </div>
-            <div class="setting-options" id="speedOptions"></div>
+            <div class="setting-options tiles" id="speedOptions" role="group" aria-label="Playback speed"></div>
           </div>
 
           <div class="setting-group" data-section="audio">
@@ -404,7 +408,7 @@
                 <small id="audioTrackState">Default audio</small>
               </span>
             </div>
-            <div class="setting-options" id="audioTrackOptions"></div>
+            <div class="setting-options choice-list" id="audioTrackOptions" role="group" aria-label="Audio track"></div>
             <p class="setting-hint" id="audioTrackHint" hidden></p>
           </div>
 
@@ -417,8 +421,8 @@
               </span>
               <button class="ghost-action" id="loadSubtitle" type="button">Load file</button>
             </div>
-            <div class="setting-options" id="subtitlePositionOptions"></div>
-            <div class="setting-options" id="subtitleSizeOptions"></div>
+            <div class="setting-options segmented" id="subtitlePositionOptions" data-label="Position" role="group" aria-label="Subtitle position"></div>
+            <div class="setting-options segmented" id="subtitleSizeOptions" data-label="Text size" role="group" aria-label="Subtitle text size"></div>
           </div>
 
           <div class="setting-group" data-section="subtitles">
@@ -429,14 +433,30 @@
                 <small id="captionState">Off</small>
               </span>
             </div>
-            <div class="setting-options" id="captionModeOptions"></div>
-            <div class="setting-options" id="captionModelOptions" hidden></div>
+            <div class="setting-options choice-list" id="captionModeOptions" data-label="Language" role="group" aria-label="Live caption mode"></div>
+            <div class="setting-options choice-list" id="captionModelOptions" data-label="Model" role="group" aria-label="Live caption model" hidden></div>
             <p class="setting-hint" id="captionHint" hidden></p>
             <div class="caption-download" id="captionDownloadRow" hidden>
               <span class="setting-copy"><small id="captionDownloadText"></small></span>
               <button class="ghost-action" id="captionDownload" type="button">Download</button>
               <div class="caption-progress" hidden><span id="captionProgress"></span></div>
             </div>
+          </div>
+
+          <div class="setting-group" data-section="volume" id="volumeGroup">
+            <div class="setting-row">
+              <span class="setting-icon" data-icon="volume"></span>
+              <span class="setting-copy">
+                <strong>Volume above 100%</strong>
+                <small>Boost up to 150%. Loud sound may distort.</small>
+              </span>
+              <label class="switch">
+                <input id="volumeBoostToggle" type="checkbox" role="switch"
+                       aria-label="Allow volume above 100 percent">
+                <span></span>
+              </label>
+            </div>
+            <p class="setting-hint" id="volumeState">Volume 100% &middot; boost off</p>
           </div>
         </div>
       </div>

@@ -108,6 +108,7 @@ export class AlternateAudio {
   #loadToken = 0;
   #cancelWait = null;
   #lastPlayAttempt = 0;
+  #stalled = false;
 
   constructor(video, { getVolume, onError } = {}) {
     this.#video = video;
@@ -136,6 +137,10 @@ export class AlternateAudio {
     video.addEventListener('seeking', () => this.#follow());
     video.addEventListener('seeked', () => this.#follow());
     video.addEventListener('volumechange', () => this.applyVolume());
+    // While the picture is buffering the track must not run ahead of it, or
+    // the sound ends up seconds early once the picture catches up.
+    video.addEventListener('waiting', () => this.#onStall());
+    video.addEventListener('playing', () => this.#onResume());
   }
 
   /** True while a non-default track owns the sound. */
@@ -171,9 +176,7 @@ export class AlternateAudio {
       this.#url = url;
       this.#seekAudio(Number(this.#video.currentTime) || 0);
       this.#applyRate();
-      // Only silence the picture once the replacement is actually ready, so the
-      // switch never leaves a silent gap while the buffer is still opening.
-      this.#video.muted = true;
+      this.#stalled = false;
       this.applyVolume();
 
       if (!this.#video.paused && !this.#video.ended) {
@@ -186,12 +189,16 @@ export class AlternateAudio {
           }
         }
         if (token !== this.#loadToken) return;
+        // Silence the picture only after the replacement is really playing, so
+        // the switch leaves neither a silent gap nor a doubled sound.
+        this.#video.muted = true;
         this.#loading = false;
         if (!this.#video.paused && !this.#video.ended) {
           this.#sync(true);
           this.#startTimer();
         }
       } else {
+        this.#video.muted = true;
         this.#loading = false;
         this.#stopTimer();
       }
@@ -213,6 +220,7 @@ export class AlternateAudio {
     this.#loadToken += 1;
     this.#cancelWait?.();
     this.#loading = false;
+    this.#stalled = false;
     this.#stopTimer();
     const audio = this.#audio;
     this.#track = null;
@@ -402,6 +410,7 @@ export class AlternateAudio {
   }
 
   #onPlay() {
+    this.#stalled = false;
     if (!this.#track || this.#loading) return;
     this.#sync(true);
     this.#startTimer();
@@ -423,6 +432,24 @@ export class AlternateAudio {
       this.release();
       this.#onError();
     }
+  }
+
+  #onStall() {
+    if (!this.#track || this.#loading) return;
+    if (this.#video.paused || this.#video.ended) return;
+    this.#stalled = true;
+    try {
+      this.#audio.pause();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  #onResume() {
+    this.#stalled = false;
+    if (!this.#track || this.#loading) return;
+    this.#sync(true);
+    this.#startTimer();
   }
 
   #pause() {
@@ -451,7 +478,7 @@ export class AlternateAudio {
   }
 
   #sync(force = false) {
-    if (!this.#track || this.#loading) return;
+    if (!this.#track || this.#loading || this.#stalled) return;
     const video = this.#video;
     if (video.paused || video.ended) return;
     const audio = this.#audio;
