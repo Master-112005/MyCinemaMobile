@@ -150,7 +150,7 @@ Trigger it by hand from **Actions → Verify and release APK → Run workflow**.
 
 ## Updates
 
-- Feed: `https://api.github.com/repos/Master-112005/MyPlayerMobile/releases/latest`
+- Feed: `https://api.github.com/repos/Master-112005/MyCinemaMobile/releases/latest`
   (repo and releases must stay public). `update.json` manifests and self-hosted
   feeds in the old format are also understood by the parser.
 - On launch (when *Check on launch* is on) the check runs at most once every

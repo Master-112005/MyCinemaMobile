@@ -164,7 +164,7 @@ class UpdateRepository(context: Context, private val store: Store) {
     private fun fileNameFromUrl(url: String): String = url.substringBefore('?').substringAfterLast('/')
 
     companion object {
-        const val REPO = "Master-112005/MyPlayerMobile"
+        const val REPO = "Master-112005/MyCinemaMobile"
         const val UPDATE_API = "https://api.github.com/repos/$REPO/releases/latest"
         const val UPDATE_FEED = "https://github.com/$REPO/releases/latest/download/update.json"
         const val UPDATE_INTERVAL = 6 * 60 * 60 * 1000L
