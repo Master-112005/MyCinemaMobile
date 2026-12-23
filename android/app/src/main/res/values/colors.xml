@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Mirrors the app's CSS tokens so the native chrome and the WebView
-         never disagree about what "dark" means. -->
-    <color name="colorPrimary">#141519</color>
-    <color name="colorPrimaryDark">#0A0B0D</color>
-    <color name="colorAccent">#F3F5F7</color>
-    <color name="splashBackground">#0A0B0D</color>
-</resources>

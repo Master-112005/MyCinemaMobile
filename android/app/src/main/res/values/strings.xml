@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">MyCinema</string>
-    <string name="title_activity_main">MyCinema</string>
-    <string name="package_name">com.myplayer.cinema</string>
-    <string name="custom_url_scheme">com.myplayer.cinema</string>
-</resources>

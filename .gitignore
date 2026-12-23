@@ -1,19 +1,26 @@
-# Dependencies
-node_modules/
-
-# Generated build output
-build/
-dist/
-.capacitor/
+# Gradle and Android build output
 .gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# Packaged release artifacts (built by CI into dist/)
+dist/
+
+# sherpa-onnx native speech libraries (~24 MB per ABI), fetched by the
+# workflow / docs/BUILD_ANDROID.md and never committed
+app/src/main/jniLibs/
+
+# Signing material — never commit keys or passwords
+*.jks
+*.keystore
+*.p12
+*.base64
+.signing/
 
 # OS / editor noise
 .DS_Store
 Thumbs.db
 *.log
-
-# Local Android SDK path (machine specific)
-android/local.properties
-
-# sherpa-onnx native libraries, fetched by `npm run captions:setup`
-plugins/mycinema-media/android/src/main/jniLibs/

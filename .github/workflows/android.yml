@@ -16,117 +16,17 @@ defaults:
   run:
     shell: bash
 
+env:
+  SHERPA_VERSION: '1.12.33'
+
 jobs:
   verify:
-    name: Verify
+    name: Verify (unit tests + debug build)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Check out the repository
         uses: actions/checkout@v5
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-
-      - name: Fetch live-caption speech libraries
-        run: npm run captions:setup
-
-      - name: Check required files exist
-        run: |
-          required=(
-            package.json
-            package-lock.json
-            capacitor.config.json
-            www/index.html
-            www/manifest.webmanifest
-            www/js/app.js
-            www/js/library.js
-            www/js/player.js
-            www/js/core/config.js
-            www/js/core/updates.js
-            www/js/media/native-provider.js
-            www/assets/icon-192.png
-            www/assets/icon-512.png
-            www/assets/icon-maskable-512.png
-            www/assets/apple-touch-icon.png
-            plugins/mycinema-media/package.json
-            plugins/mycinema-media/android/src/main/AndroidManifest.xml
-            plugins/mycinema-media/android/src/main/java/com/myplayer/cinema/media/MyCinemaMediaPlugin.kt
-            scripts/sync-version.mjs
-            android/settings.gradle
-            android/app/build.gradle
-            android/gradlew
-          )
-          missing=""
-          for file in "${required[@]}"; do
-            [ -e "$file" ] || missing="$missing $file"
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::Missing required files:$missing"
-            exit 1
-          fi
-          echo "All ${#required[@]} required files are present."
-
-      - name: Check JavaScript syntax
-        run: |
-          failed=""
-          count=0
-          while IFS= read -r file; do
-            count=$((count + 1))
-            node --check "$file" || failed="$failed $file"
-          done < <(find www scripts -type f \( -name '*.js' -o -name '*.mjs' \) | sort)
-          if [ -n "$failed" ]; then
-            echo "::error::Syntax errors in:$failed"
-            exit 1
-          fi
-          echo "Checked $count JavaScript files."
-
-      - name: Derive the app version from package.json
-        run: |
-          npm run version:sync
-          echo "package.json version: $(node -p "require('./package.json').version")"
-
-      - name: Check the Capacitor config matches the package
-        run: |
-          node - <<'JS'
-          const fs = require('node:fs');
-          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          const cap = JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8'));
-          const problems = [];
-          if (cap.webDir !== 'www') problems.push(`webDir is "${cap.webDir}", expected "www"`);
-          if (!fs.existsSync(`${cap.webDir}/index.html`)) problems.push('webDir has no index.html');
-          if (!cap.appId || !cap.appName) problems.push('appId/appName missing');
-          if (!pkg.dependencies?.['mycinema-media']) problems.push('mycinema-media plugin is not a dependency');
-          if (problems.length) {
-            console.error(problems.join('\n'));
-            process.exit(1);
-          }
-          console.log(`Config OK: ${cap.appId} (${cap.appName}), webDir "${cap.webDir}".`);
-          JS
-
-  build:
-    name: Build the APK
-    needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@v5
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -140,21 +40,81 @@ jobs:
       - name: Install the SDK packages the project compiles against
         run: sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Decode the release keystore
-        if: env.KEYSTORE_BASE64 != ''
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > android/mycinema-release.jks
-          echo "MYCINEMA_KEYSTORE=$PWD/android/mycinema-release.jks" >> "$GITHUB_ENV"
-          echo "Release keystore decoded."
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
 
-      - name: Verify the release keystore
-        if: env.KEYSTORE_BASE64 != ''
-        env:
-          MYCINEMA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      - name: Check required files exist
         run: |
-          keytool -list -keystore android/mycinema-release.jks \
-            -storepass "$MYCINEMA_KEYSTORE_PASSWORD" | grep -E "mycinema|Keystore type"
-          echo "Signing key is readable."
+          required=(
+            settings.gradle.kts
+            build.gradle.kts
+            gradle.properties
+            gradlew
+            gradle/wrapper/gradle-wrapper.properties
+            app/build.gradle.kts
+            app/proguard-rules.pro
+            app/src/main/AndroidManifest.xml
+            app/src/main/java/com/myplayer/cinema/MainActivity.kt
+            app/src/main/java/com/myplayer/cinema/CinemaViewModel.kt
+            app/src/main/java/com/myplayer/cinema/media/CaptionEngine.kt
+            app/src/main/res/values/strings.xml
+            app/src/main/res/xml/file_paths.xml
+          )
+          missing=""
+          for file in "${required[@]}"; do
+            [ -e "$file" ] || missing="$missing $file"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required files:$missing"
+            exit 1
+          fi
+          echo "All ${#required[@]} required files are present."
+
+      - name: Fetch live-caption speech libraries
+        run: |
+          url="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_VERSION}/sherpa-onnx-v${SHERPA_VERSION}-android.tar.bz2"
+          work="$RUNNER_TEMP/sherpa"
+          mkdir -p "$work" app/src/main/jniLibs/arm64-v8a
+          curl -fsSL "$url" -o "$work/android.tar.bz2"
+          tar -xjf "$work/android.tar.bz2" -C "$work"
+          cp "$work/jniLibs/arm64-v8a/libonnxruntime.so" app/src/main/jniLibs/arm64-v8a/
+          cp "$work/jniLibs/arm64-v8a/libsherpa-onnx-jni.so" app/src/main/jniLibs/arm64-v8a/
+          ls -lh app/src/main/jniLibs/arm64-v8a
+
+      - name: Run unit tests and build a debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+  build:
+    name: Build the APK
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install the SDK packages the project compiles against
+        run: sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -162,36 +122,50 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'plugins/**/build.gradle') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Decode the release keystore
+        if: env.KEYSTORE_BASE64 != ''
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/mycinema-release.jks"
+          echo "MYCINEMA_KEYSTORE=$RUNNER_TEMP/mycinema-release.jks" >> "$GITHUB_ENV"
+          echo "Release keystore decoded."
 
+      - name: Verify the release keystore
+        if: env.KEYSTORE_BASE64 != ''
+        env:
+          MYCINEMA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          keytool -list -keystore "$RUNNER_TEMP/mycinema-release.jks" \
+            -storepass "$MYCINEMA_KEYSTORE_PASSWORD" | grep -E "mycinema|Keystore type"
+          echo "Signing key is readable."
 
       - name: Fetch live-caption speech libraries
-        run: npm run captions:setup
+        run: |
+          url="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_VERSION}/sherpa-onnx-v${SHERPA_VERSION}-android.tar.bz2"
+          work="$RUNNER_TEMP/sherpa"
+          mkdir -p "$work" app/src/main/jniLibs/arm64-v8a
+          curl -fsSL "$url" -o "$work/android.tar.bz2"
+          tar -xjf "$work/android.tar.bz2" -C "$work"
+          cp "$work/jniLibs/arm64-v8a/libonnxruntime.so" app/src/main/jniLibs/arm64-v8a/
+          cp "$work/jniLibs/arm64-v8a/libsherpa-onnx-jni.so" app/src/main/jniLibs/arm64-v8a/
+          ls -lh app/src/main/jniLibs/arm64-v8a
 
       - name: Read the app version
         id: version
         run: |
-          version=$(node -p "require('./package.json').version")
+          version=$(sed -n 's/^val appVersionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -n1)
+          code=$(sed -n 's/^val appVersionCode = \([0-9][0-9]*\)/\1/p' app/build.gradle.kts | head -n1)
+          if [ -z "$version" ] || [ -z "$code" ]; then
+            echo "::error::Could not read appVersionName/appVersionCode from app/build.gradle.kts"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$code" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "package.json version: $version"
-
-      - name: Derive the app version from package.json
-        run: npm run version:sync
-
-      - name: Copy the web layer into the Android project
-        run: npx cap sync android
-
-      - name: Point Gradle at the SDK and confirm the version
-        run: |
-          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-          grep -E 'versionCode|versionName' android/app/build.gradle
-          grep -n "APP_VERSION" www/js/core/config.js
+          echo "MyCinema $version ($code)"
 
       - name: Build the APK
         id: gradle
@@ -200,15 +174,14 @@ jobs:
           MYCINEMA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MYCINEMA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          chmod +x android/gradlew
-          cd android
+          chmod +x gradlew
           if [ -n "$MYCINEMA_KEYSTORE" ]; then
             echo "Building a signed release APK."
             ./gradlew assembleRelease --no-daemon --stacktrace
             echo "apk=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
             echo "signed=true" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 is not configured. A debug-signed APK cannot replace the installed app, so this release is stopped. Add the four signing secrets described in docs/BUILD_ANDROID.md."
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not configured. A debug-signed APK cannot replace the installed app, so this release is stopped. Add the four signing secrets described in README.md."
             exit 1
           else
             echo "::warning::No ANDROID_KEYSTORE_BASE64 secret — building a debug APK for testing only."
@@ -221,7 +194,7 @@ jobs:
         if: steps.gradle.outputs.signed == 'true'
         run: |
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          "$apksigner" verify --print-certs "android/${{ steps.gradle.outputs.apk }}" | tee /tmp/apk-certs.txt
+          "$apksigner" verify --print-certs "${{ steps.gradle.outputs.apk }}" | tee /tmp/apk-certs.txt
           if ! grep -q "CN=MyCinema" /tmp/apk-certs.txt; then
             echo "::error::The APK was not signed with the MyCinema release key."
             exit 1
@@ -230,30 +203,38 @@ jobs:
       - name: Package the APK
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.versionCode }}
           REPO: ${{ github.repository }}
+          APK_PATH: ${{ steps.gradle.outputs.apk }}
         run: |
           mkdir -p dist
-          cp "android/${{ steps.gradle.outputs.apk }}" "dist/MyCinema-$VERSION.apk"
+          cp "$APK_PATH" "dist/MyCinema-$VERSION.apk"
           cd dist
           sha256sum "MyCinema-$VERSION.apk" > SHA256SUMS.txt
           cd ..
-          node - <<'JS'
-          const { execSync } = require('node:child_process');
-          const fs = require('node:fs');
+          git log --pretty=format:"- %s" -15 > /tmp/release-notes.txt
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
 
-          const version = process.env.VERSION;
-          const repo = process.env.REPO;
-          const notes = execSync('git log --pretty=format:"- %s" -15').toString().trim();
-          const manifest = {
-            version,
-            apk: `MyCinema-${version}.apk`,
-            apkUrl: `https://github.com/${repo}/releases/download/v${version}/MyCinema-${version}.apk`,
-            notes,
-            publishedAt: new Date().toISOString()
-          };
-          fs.writeFileSync('dist/update.json', `${JSON.stringify(manifest, null, 2)}\n`);
-          console.log(JSON.stringify(manifest, null, 2));
-          JS
+          version = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          with open("/tmp/release-notes.txt", encoding="utf-8") as handle:
+              notes = handle.read().strip()
+          manifest = {
+              "version": version,
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "apk": f"MyCinema-{version}.apk",
+              "apkUrl": f"https://github.com/{repo}/releases/download/v{version}/MyCinema-{version}.apk",
+              "notes": notes,
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+          }
+          with open("dist/update.json", "w", encoding="utf-8") as handle:
+              json.dump(manifest, handle, indent=2)
+              handle.write("\n")
+          print(json.dumps(manifest, indent=2))
+          PY
           cat dist/SHA256SUMS.txt
 
       - name: Upload the APK

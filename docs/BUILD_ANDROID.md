@@ -1,8 +1,8 @@
 # Building MyCinema for Android
 
-The app ships as a Capacitor shell around `www/`. Everything you need is in this
-repository: `android/` is already generated, themed, and wired to the local
-`mycinema-media` plugin.
+MyCinema Mobile is a native Kotlin + Jetpack Compose app. Everything needed to
+build it is in this repository; only the sherpa-onnx native speech libraries
+are fetched separately because they are large binaries.
 
 ---
 
@@ -10,13 +10,11 @@ repository: `android/` is already generated, themed, and wired to the local
 
 | Tool | Version | Why |
 | --- | --- | --- |
-| Node.js | 20 or newer | Capacitor CLI and the dev server |
-| JDK | **21** | Capacitor 7's Gradle/AGP combination does not accept newer JDKs |
-| Android SDK | platform 35, build-tools 35.0.0 | compile/target SDK used by the project |
+| JDK | **21** | Gradle 8.11.1 / AGP 8.7.2 toolchain |
+| Android SDK | platform 35, build-tools 35.0.0 | `compileSdk` / `targetSdk` 35 |
+| Git, curl, tar | any recent | clone and one-time library fetch |
 
-> A newer JDK (22, 23, 24…) fails with `Unsupported class file major version`.
-> If you have Android Studio installed, its bundled runtime is usually JDK 21:
-> `C:\Program Files\Android\Android Studio\jbr`.
+The wrapper downloads Gradle 8.11.1 itself. `minSdk` is 29 (Android 10).
 
 ### Install the SDK without Android Studio
 
@@ -40,205 +38,117 @@ repository: `android/` is already generated, themed, and wired to the local
 
    Open a new terminal afterwards so the variables are visible.
 
-## 2. Build and install
+## 2. Fetch the live-caption speech libraries (one time)
+
+The sherpa-onnx Kotlin API is vendored under
+`app/src/main/java/com/k2fsa/sherpa/onnx/`. The matching native libraries
+(`libonnxruntime.so`, `libsherpa-onnx-jni.so`, arm64-v8a, about 24 MB) are
+git-ignored and fetched from the sherpa-onnx v1.12.33 GitHub release.
+
+**Bash / macOS / Linux / Git Bash:**
 
 ```bash
-npm install
-npm run captions:setup          # one-time: speech-engine libraries for live captions
-npx cap sync android            # copy www/ into the Android project
+curl -fL -o /tmp/sherpa.tar.bz2 \
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.33/sherpa-onnx-v1.12.33-android.tar.bz2
+mkdir -p /tmp/sherpa app/src/main/jniLibs/arm64-v8a
+tar -xjf /tmp/sherpa.tar.bz2 -C /tmp/sherpa
+cp /tmp/sherpa/jniLibs/arm64-v8a/libonnxruntime.so app/src/main/jniLibs/arm64-v8a/
+cp /tmp/sherpa/jniLibs/arm64-v8a/libsherpa-onnx-jni.so app/src/main/jniLibs/arm64-v8a/
 ```
 
-`captions:setup` downloads about 40 MB of sherpa-onnx native libraries (arm64) into
-the plugin's `jniLibs/` folder, which is git-ignored. Skipping it still produces a
-working app; live captions then report that the engine is not installed.
-
-Then either build from the command line:
-
-```bash
-cd android
-./gradlew assembleDebug         # Windows: gradlew.bat assembleDebug
-```
-
-or open the project in Android Studio and press Run:
-
-```bash
-npx cap open android
-```
-
-The debug APK is written to
-`android/app/build/outputs/apk/debug/app-debug.apk` and can be installed with:
-
-```bash
-adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-```
-
-Run `npx cap sync android` again after changing anything in `www/` — the Android
-project serves a copy of it from `android/app/src/main/assets/public`.
-
-### Building in CI instead of locally
-
-`.github/workflows/android.yml` does the whole thing on GitHub's runners, so no
-local SDK is required: every push runs the checks and builds
-`MyCinema-<version>.apk` (plus `update.json` and checksums), and pushes to
-`master` publish a GitHub release with those files attached (only when
-`v<version>` does not exist yet). See the README for the details; the only input
-is the `version` field in `package.json`, which `npm run version:sync` copies
-into `APP_VERSION` in `www/js/core/config.js`, the labels in `www/index.html`,
-the root version in `package-lock.json` and Gradle's
-`versionCode`/`versionName`. The verify job runs that script, so
-the copies can never drift from `package.json`.
-
-## 3. What is already configured
-
-- **App identity** — `com.myplayer.cinema`, label *MyCinema*
-  (`capacitor.config.json`, `android/app/src/main/res/values/strings.xml`).
-- **Icons and splash** — built from the official MyCinema artwork
-  (`MyPlayer/assets/mycinema-icon.png`) into `www/assets/icon-*.png`, every
-  mipmap density and adaptive-icon foreground; launch screen is `#0A0B0D` with
-  the same clapper mark. There is no default Capacitor artwork left.
-- **Theme** — dark `AppTheme` with a transparent status bar, so nothing flashes
-  white between the splash and the first frame.
-- **Plugin** — `mycinema-media` is a `file:` dependency and is registered in
-  `android/app/capacitor.build.gradle` automatically by `cap sync`. Its manifest
-  adds `REQUEST_INSTALL_PACKAGES`; the APK itself is shared with the installer
-  through the app's existing `FileProvider`.
-- **Updates** — `www/js/core/updates.js` checks the public GitHub release feed
-  and compares it with `APP_VERSION`; see section 6.
-
-## 4. Media access
-
-Android does not let a WebView play `content://` URIs, so the plugin resolves
-every item to something playable:
-
-1. If MediaStore gave us a real file path and it is readable, that path is
-   returned and the WebView loads it through Capacitor's local server
-   (`https://localhost/_capacitor_file_/…`). No copy, instant seeking.
-2. Otherwise the document is copied once into
-   `cacheDir/mycinema-streams/` and served from there.
-
-Library listing uses one of two sources:
-
-- **No folders added** → every video MediaStore knows about, grouped by the
-  folder Android assigned it. Needs `READ_MEDIA_VIDEO` (Android 13+) or
-  `READ_EXTERNAL_STORAGE` (12L and older); the app asks on first launch.
-- **Folders added** → the system folder picker (`ACTION_OPEN_DOCUMENT_TREE`).
-  The grant is persisted, so it survives reboots and needs no permission prompt.
-
-Remove the copy cache at any time by clearing the app's cache in system
-settings; nothing else is stored outside `localStorage`. Downloaded update APKs
-live in the same cache under `mycinema-updates/` and are cleared on the next
-download.
-
-## 5. Release build and signing
-
-```bash
-keytool -genkey -v -keystore mycinema-release.jks -keyalg RSA -keysize 2048 \
-        -validity 10000 -alias mycinema
-```
-
-`android/app/build.gradle` picks the key up from the environment, so nothing has
-to be edited (and no keystore ever lands in git):
+**Windows PowerShell (run from the repo root):**
 
 ```powershell
-$env:MYCINEMA_KEYSTORE           = "D:\keys\mycinema-release.jks"
-$env:MYCINEMA_KEYSTORE_PASSWORD  = "..."
-$env:MYCINEMA_KEY_ALIAS          = "mycinema"
-$env:MYCINEMA_KEY_PASSWORD       = "..."
+$work = Join-Path $env:TEMP 'sherpa-setup'
+New-Item -ItemType Directory -Force -Path $work, 'app\src\main\jniLibs\arm64-v8a' | Out-Null
+$url = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.33/sherpa-onnx-v1.12.33-android.tar.bz2'
+Invoke-WebRequest -Uri $url -OutFile "$work\sherpa.tar.bz2"
+tar -xjf "$work\sherpa.tar.bz2" -C $work
+Copy-Item "$work\jniLibs\arm64-v8a\libonnxruntime.so" 'app\src\main\jniLibs\arm64-v8a\'
+Copy-Item "$work\jniLibs\arm64-v8a\libsherpa-onnx-jni.so" 'app\src\main\jniLibs\arm64-v8a\'
 ```
 
-Then:
+Skipping this step still builds a working app; live captions then report that
+the speech engine is not installed. CI runs the same download in both jobs.
+
+## 3. Build and test
 
 ```bash
-cd android
-./gradlew bundleRelease     # .aab for Play
-./gradlew assembleRelease   # .apk for sideloading
+./gradlew testDebugUnitTest assembleDebug
 ```
 
-Without those variables the release build is simply unsigned (and CI builds a
-debug APK instead), so a fresh clone still compiles.
+Windows:
 
-### Signing in CI (needed for in-app updates)
-
-Four repository secrets are configured: `ANDROID_KEYSTORE_BASE64` (the `.jks`,
-base64-encoded), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
-`ANDROID_KEY_PASSWORD`. The workflow decodes the keystore, checks that it can be
-read, exports `MYCINEMA_KEYSTORE`, builds `assembleRelease`, and verifies with
-`apksigner` that the APK carries the `CN=MyCinema` certificate. A `master` push
-without the key now **fails** rather than publishing a debug APK; pull-request
-builds may still use the debug key for testing.
-
-The key itself is deliberately not in git. It lives in
-`D:\PROJECTS\MyPlayer\.signing\` together with `credentials.txt`. Keep a backup
-of that folder: losing it means future APKs can no longer update the installed
-app.
-
-Builds published before 1.1.1 were debug-signed on ephemeral CI runners, so
-Android cannot install a current release over them. Uninstall the old MyCinema
-once, install the current APK (1.1.6) manually, and from then on **Install
-update** works in place.
-
-**Keep the key.** Android will only install an update over an app signed with the
-same certificate. Debug builds from different CI runs have different debug keys,
-so they cannot update each other.
-
-## 6. In-app updates
-
-On launch (and when asked from **Settings → App updates**) the app reads the
-latest GitHub release:
-
-```
-https://api.github.com/repos/Master-112005/MyPlayerMobile/releases/latest
+```powershell
+.\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
-The repository and its releases must be public for anonymous reads. If the tag
-is newer than `APP_VERSION`, a bar appears under the header and **Update** opens
-a sheet with the release notes. **Install update** calls the plugin's
-`installUpdate`:
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
+- Unit-test report: `app/build/reports/tests/testDebugUnitTest/index.html`
+- Install on a connected device: `adb install -r app/build/outputs/apk/debug/app-debug.apk`
 
-1. the APK is downloaded to `cacheDir/mycinema-updates/` with progress events
-   (`updateProgress` → `{ percent }`);
-2. the file is shared with the installer through the app's `FileProvider` (see
-   below);
-3. an `ACTION_VIEW` intent with the `application/vnd.android.package-archive`
-   MIME type opens the system installer.
+Or open the repository root in Android Studio and press Run.
 
-The APK is shared through the `FileProvider` already declared in
-`android/app/src/main/AndroidManifest.xml`
-(`${applicationId}.fileprovider`, whose `file_paths.xml` exposes the cache
-directory). The plugin manifest only adds `REQUEST_INSTALL_PACKAGES`.
+The JVM unit tests cover pure logic only (subtitle parsing, version comparison,
+resume rules, natural sorting, update normalisation, caption segmentation and
+text cleanup). Playback, gestures, MediaStore/SAF and live captions need a real
+device for a smoke test.
 
-The manifest requests `REQUEST_INSTALL_PACKAGES`. If *Install unknown apps* is
-off, `installUpdate` opens that settings screen for MyCinema and the app asks the
-user to tap **Install update** again instead of downloading an APK Android will
-refuse. Before launching the installer it compares the APK's `versionCode` and
-SHA-256 signing certificate with the installed app; a different key (or an older
-build) is reported in the sheet with instructions instead of the generic
-*App not installed* dialog. After that confirmation the update installs in place
-and the app keeps its data (library folders, resume positions).
+## 4. Release build and signing
 
-In a browser there is no plugin, so the same button opens the APK URL as a
-download.
+`app/build.gradle.kts` reads the release key from environment variables:
 
-## 7. Troubleshooting
-
-| Symptom | Fix |
+| Variable | Value |
 | --- | --- |
-| `Unsupported class file major version 68` | JAVA_HOME points at JDK 22–24; use JDK 21 |
-| `SDK location not found` | `ANDROID_HOME`/`ANDROID_SDK_ROOT` missing, or no `local.properties` |
-| `Failed to find target with hash string 'android-35'` | `sdkmanager "platforms;android-35"` |
-| Videos list is empty on device | Media permission was denied — Settings → Apps → MyCinema → Permissions |
-| A video shows "format not supported" | The device decoder cannot read that codec; remux to MP4/H.264 |
-| Plugin methods are undefined | `npx cap sync android` was not run after adding the plugin |
-| White flash when the app opens | The launch theme was edited; keep `AppTheme.NoActionBarLaunch` |
-| "Update available" never appears | Repo/releases are private, or no release was published; run **Settings → App updates → Check** |
-| Installer says "App not installed" | The new APK is signed with a different key — see *Signing in CI* |
-| Installer says "blocked by Play Protect" | Sideloaded builds trigger this once; choose *Install anyway* |
-| Update downloads but nothing opens | Allow *Install unknown apps* for MyCinema in system settings |
-| `mycinema.updateDismissed` keeps hiding it | Dismiss only silences that release; the next version shows again |
+| `MYCINEMA_KEYSTORE` | absolute path to the `.jks` file |
+| `MYCINEMA_KEYSTORE_PASSWORD` | keystore password |
+| `MYCINEMA_KEY_ALIAS` | key alias |
+| `MYCINEMA_KEY_PASSWORD` | key password |
 
-## 8. Verifying without a device
+When `MYCINEMA_KEYSTORE` is set, `assembleRelease` signs with that key and writes
+`app/build/outputs/apk/release/app-release.apk`. Without it, the release variant
+is unsigned and local debug builds still work normally.
 
-`npm start` runs the same web layer the APK loads, minus the native provider.
-Anything you can test in the browser (library, shelves, search, player, gestures,
-subtitles, resume) behaves identically in the shell; only media listing and
-`content://` resolution differ, and those live entirely in the plugin.
+```powershell
+$env:MYCINEMA_KEYSTORE = 'D:\PROJECTS\MyPlayer\.signing\mycinema-release.jks'
+$env:MYCINEMA_KEYSTORE_PASSWORD = '...'
+$env:MYCINEMA_KEY_ALIAS = '...'
+$env:MYCINEMA_KEY_PASSWORD = '...'
+.\gradlew.bat assembleRelease
+```
+
+Never put the keystore or passwords in the repository. The real release key is
+kept outside git in `D:\PROJECTS\MyPlayer\.signing\` and mirrored into the four
+GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). The workflow decodes the base64
+secret into `$RUNNER_TEMP` and maps it to the `MYCINEMA_*` variables above.
+
+## 5. Version bumps
+
+Edit the two values at the top of `app/build.gradle.kts`:
+
+```kotlin
+val appVersionName = "1.2.8"
+val appVersionCode = 10208
+```
+
+The workflow reads both with `sed`, names artifacts `MyCinema-<version>.apk`,
+puts the version and code into `update.json`, and publishes the GitHub release
+under tag `v<version>`. If a release for that tag already exists it is left
+alone.
+
+## 6. Continuous builds
+
+`.github/workflows/android.yml` runs on every push, pull request and manual
+dispatch:
+
+1. **Verify** — fetches the sherpa-onnx libraries, checks key files exist and
+   runs `testDebugUnitTest assembleDebug`.
+2. **Build** — builds a signed release APK when the signing secrets exist, or a
+   debug APK on pull requests / non-`master` branches. A `master` push without
+   signing secrets fails instead of publishing a debug-signed APK. It verifies
+   the signature with `apksigner`, packages the APK + `update.json` +
+   `SHA256SUMS.txt`, uploads them as an artifact, and on `master` creates the
+   GitHub release when that version has not been released yet.
+
+Do not push secrets or signing material; use repository secrets only.
