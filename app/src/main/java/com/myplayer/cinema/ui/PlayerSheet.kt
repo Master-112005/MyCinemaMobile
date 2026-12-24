@@ -1,10 +1,13 @@
 package com.myplayer.cinema.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Speed
@@ -44,6 +48,12 @@ data class AudioOption(
     val selected: Boolean,
 )
 
+data class SubtitleOption(
+    val index: Int,
+    val label: String,
+    val selected: Boolean,
+)
+
 val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
 fun speedLabel(value: Float): String =
@@ -57,6 +67,8 @@ fun PlaybackSheet(
     onSelectSpeed: (Float) -> Unit,
     audioOptions: List<AudioOption>,
     onSelectAudio: (AudioOption) -> Unit,
+    subtitleOptions: List<SubtitleOption>,
+    onSelectSubtitle: (SubtitleOption) -> Unit,
     onPickSubtitle: () -> Unit,
     onClearSubtitle: () -> Unit,
     hasFileSubtitle: Boolean,
@@ -164,88 +176,24 @@ fun PlaybackSheet(
             }
 
             if (showAll || mode == "subtitles") {
-                SettingsSection("Subtitles") {
-                    GlassGroup {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onPickSubtitle)
-                                .padding(horizontal = 14.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                tint = CinemaColors.InkDim,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = if (hasFileSubtitle) "Change subtitle file" else "Choose a subtitle file",
-                                    color = CinemaColors.Ink,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = ".srt and .vtt sidecar files",
-                                    color = CinemaColors.Muted,
-                                    fontSize = 11.5.sp,
-                                )
-                            }
-                        }
-                        if (hasFileSubtitle) {
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(CinemaColors.Hair))
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Subtitles,
-                                    contentDescription = null,
-                                    tint = CinemaColors.InkDim,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = subtitleName.ifBlank { "Subtitles loaded" },
-                                        color = CinemaColors.Ink,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "$subtitleCount lines",
-                                        color = CinemaColors.Muted,
-                                        fontSize = 11.5.sp,
-                                    )
-                                }
-                                PillButton(text = "Turn off", onClick = onClearSubtitle, danger = true)
-                            }
-                        }
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(CinemaColors.Hair))
-                        SegmentedOptions(
-                            label = "Position",
-                            options = SUBTITLE_POSITIONS,
-                            selected = settings.subtitleSettings.position,
-                            onSelect = { value ->
-                                vm.updateSettings { it.copy(subtitleSettings = it.subtitleSettings.copy(position = value)) }
-                            },
-                        )
-                        SegmentedOptions(
-                            label = "Text size",
-                            options = SUBTITLE_SIZES,
-                            selected = settings.subtitleSettings.size,
-                            onSelect = { value ->
-                                vm.updateSettings { it.copy(subtitleSettings = it.subtitleSettings.copy(size = value)) }
-                            },
-                        )
-                    }
+                val subtitleGroup: @Composable () -> Unit = {
+                    SubtitleSettingsGroup(
+                        vm = vm,
+                        subtitleOptions = subtitleOptions,
+                        hasFileSubtitle = hasFileSubtitle,
+                        subtitleName = subtitleName,
+                        subtitleCount = subtitleCount,
+                        onPickSubtitle = onPickSubtitle,
+                        onSelectSubtitle = onSelectSubtitle,
+                        onClearSubtitle = onClearSubtitle,
+                    )
                 }
-
-                Spacer(Modifier.height(10.dp))
+                if (showAll) {
+                    SettingsSection("Subtitles") { subtitleGroup() }
+                } else {
+                    // The sheet header already says "Subtitles", so skip the second heading.
+                    Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) { subtitleGroup() }
+                }
                 CaptionControls(vm = vm, stateText = captionStateText)
             }
 
@@ -261,10 +209,7 @@ fun PlaybackSheet(
                                 checked = settings.volumeBoost,
                                 onCheckedChange = { checked ->
                                     vm.updateSettings { current ->
-                                        current.copy(
-                                            volumeBoost = checked,
-                                            volume = if (!checked) current.volume.coerceAtMost(100) else current.volume,
-                                        )
+                                        current.copy(volumeBoost = checked)
                                     }
                                 },
                             )
@@ -276,4 +221,215 @@ fun PlaybackSheet(
             Spacer(Modifier.height(14.dp))
         }
     }
+}
+
+@Composable
+private fun SubtitleSettingsGroup(
+    vm: CinemaViewModel,
+    subtitleOptions: List<SubtitleOption>,
+    hasFileSubtitle: Boolean,
+    subtitleName: String,
+    subtitleCount: Int,
+    onPickSubtitle: () -> Unit,
+    onSelectSubtitle: (SubtitleOption) -> Unit,
+    onClearSubtitle: () -> Unit,
+) {
+    val subtitleSettings = vm.settings.subtitleSettings
+    val embeddedSelected = subtitleOptions.any { it.selected }
+    GlassGroup {
+        // External sidecar file picker.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onPickSubtitle)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.FolderOpen,
+                contentDescription = null,
+                tint = CinemaColors.InkDim,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (hasFileSubtitle) "Change subtitle file" else "Load subtitle file",
+                color = CinemaColors.Ink,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = ".srt / .vtt",
+                color = CinemaColors.Muted,
+                fontSize = 10.5.sp,
+            )
+        }
+
+        if (subtitleOptions.isNotEmpty()) {
+            SheetDivider()
+            subtitleOptions.forEachIndexed { index, option ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectSubtitle(option) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = option.label,
+                        color = if (option.selected) CinemaColors.Ink else CinemaColors.InkDim,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (option.selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (option.selected) {
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = CinemaColors.Accent,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                if (index != subtitleOptions.lastIndex) SheetDivider()
+            }
+        }
+
+        if (hasFileSubtitle) {
+            SheetDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.Subtitles,
+                    contentDescription = null,
+                    tint = CinemaColors.InkDim,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = subtitleName.ifBlank { "Subtitles loaded" },
+                    color = CinemaColors.Ink,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "$subtitleCount lines",
+                    color = CinemaColors.Muted,
+                    fontSize = 10.5.sp,
+                )
+            }
+        }
+
+        if (hasFileSubtitle || embeddedSelected) {
+            SheetDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onClearSubtitle)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = CinemaColors.Danger,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Turn off subtitles",
+                    color = CinemaColors.Danger,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        SheetDivider()
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            CompactChoiceRow(
+                label = "Position",
+                options = SUBTITLE_POSITIONS,
+                selected = subtitleSettings.position,
+                onSelect = { value ->
+                    vm.updateSettings { it.copy(subtitleSettings = it.subtitleSettings.copy(position = value)) }
+                },
+            )
+            Spacer(Modifier.height(7.dp))
+            CompactChoiceRow(
+                label = "Size",
+                options = SUBTITLE_SIZES,
+                selected = subtitleSettings.size,
+                onSelect = { value ->
+                    vm.updateSettings { it.copy(subtitleSettings = it.subtitleSettings.copy(size = value)) }
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactChoiceRow(
+    label: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label.uppercase(),
+            color = CinemaColors.Muted,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+            modifier = Modifier.width(58.dp),
+        )
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for ((value, text) in options) {
+                CompactChip(text = text, selected = value == selected, onClick = { onSelect(value) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (selected) CinemaColors.Accent else Color.White.copy(alpha = 0.07f))
+            .then(if (selected) Modifier else Modifier.border(1.dp, CinemaColors.Hair, shape))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = if (selected) CinemaColors.OnAccent else CinemaColors.InkDim,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SheetDivider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(CinemaColors.Hair))
 }

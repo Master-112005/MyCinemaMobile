@@ -48,7 +48,6 @@ data class Settings(
     val tapToToggle: Boolean = false,
     val checkUpdates: Boolean = true,
     val speed: Float = 1f,
-    val volume: Int = 100,
     val volumeBoost: Boolean = false,
     val fitMode: String = "contain",
     val subtitleSettings: SubtitleSettings = SubtitleSettings(),

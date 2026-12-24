@@ -1,9 +1,12 @@
 package com.myplayer.cinema.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import android.os.SystemClock
+import android.provider.Settings as AndroidSettings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -77,6 +80,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -88,15 +92,15 @@ import com.myplayer.cinema.data.captionMode
 import com.myplayer.cinema.media.LiveCaptionController
 import com.myplayer.cinema.media.SubtitleParser
 import com.myplayer.cinema.media.SubtitleTrack
+import com.myplayer.cinema.util.TrackLabels
+import com.myplayer.cinema.util.VolumeScale
 import com.myplayer.cinema.util.folderLabel
 import com.myplayer.cinema.util.timeText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.log10
 import kotlin.math.roundToInt
 
 @Composable
@@ -117,6 +121,9 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
 
     val player = remember { ExoPlayer.Builder(context).build() }
     val track = remember { SubtitleTrack() }
+    val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
+    val streamMin = remember(audioManager) { audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) }
+    val streamMax = remember(audioManager) { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
     val controller = remember {
         LiveCaptionController(
             engine = vm.captions.engine,
@@ -139,9 +146,21 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     var showStartOver by remember { mutableStateOf(false) }
     var audioOptions by remember { mutableStateOf<List<AudioOption>>(emptyList()) }
+    var subtitleOptions by remember { mutableStateOf<List<SubtitleOption>>(emptyList()) }
     var audioSessionId by remember { mutableStateOf(player.audioSessionId) }
     var enhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
-    var brightness by remember { mutableStateOf(1f) }
+    // Live device state: media stream volume (boosted above 100% via LoudnessEnhancer)
+    // and the real screen brightness, applied to the player window.
+    var volumeIndex by remember {
+        mutableStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(streamMin, streamMax))
+    }
+    var volumePercent by remember {
+        mutableStateOf(VolumeScale.percent(volumeIndex, streamMin, streamMax))
+    }
+    var lastAudiblePercent by remember {
+        mutableStateOf(volumePercent.takeIf { it > 0 } ?: 50)
+    }
+    var brightnessPercent by remember { mutableStateOf(systemBrightnessPercent(context)) }
     var dragHint by remember { mutableStateOf("") }
     var flash by remember { mutableStateOf("") }
     var flashLeft by remember { mutableStateOf(false) }
@@ -150,6 +169,28 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
     fun poke() {
         controlsVisible = true
         interaction += 1
+    }
+
+    /** Changes the actual screen backlight for this window (restored when the player closes). */
+    fun applyWindowBrightness(percent: Int) {
+        val window = activity?.window ?: return
+        val attrs = window.attributes
+        attrs.screenBrightness = percent.coerceIn(1, 100) / 100f
+        window.attributes = attrs
+    }
+
+    /** Sets the phone's real media volume; above 100% the stream stays at max and the enhancer boosts it. */
+    fun setDeviceVolume(percent: Int) {
+        val maxPercent = if (vm.settings.volumeBoost) 150 else 100
+        val target = percent.coerceIn(0, maxPercent)
+        val index = VolumeScale.index(target.coerceAtMost(100), streamMin, streamMax)
+        if (index != volumeIndex) {
+            val ok = runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0) }.isSuccess
+            if (!ok) return
+            volumeIndex = index
+        }
+        volumePercent = if (target > 100) target else VolumeScale.percent(index, streamMin, streamMax)
+        if (volumePercent > 0) lastAudiblePercent = volumePercent
     }
 
     fun saveProgress() {
@@ -201,30 +242,64 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
         poke()
     }
 
-    fun refreshAudioOptions() {
-        val list = ArrayList<AudioOption>()
-        var globalIndex = 0
-        for (group in player.currentTracks.groups) {
-            if (group.type != C.TRACK_TYPE_AUDIO) continue
-            for (i in 0 until group.length) {
-                val format = group.getTrackFormat(i)
-                val language = format.language
-                    ?.takeIf { it.isNotBlank() && it != "und" }
-                    ?.let { Locale.forLanguageTag(it).displayLanguage.ifBlank { it } }
-                val channels = format.channelCount.takeIf { it > 0 }?.let {
-                    when (it) {
-                        1 -> "Mono"
-                        2 -> "Stereo"
-                        else -> "$it channels"
+    fun refreshTrackOptions(tracks: Tracks = player.currentTracks) {
+        val audioLabels = ArrayList<String>()
+        val audioSelected = ArrayList<Boolean>()
+        val textLabels = ArrayList<String>()
+        val textSelected = ArrayList<Boolean>()
+        var audioCount = 0
+        var textCount = 0
+        for (group in tracks.groups) {
+            when (group.type) {
+                C.TRACK_TYPE_AUDIO -> {
+                    for (i in 0 until group.length) {
+                        val format = group.getTrackFormat(i)
+                        audioCount++
+                        audioLabels.add(
+                            TrackLabels.audio(
+                                label = format.label,
+                                language = format.language,
+                                mime = format.sampleMimeType,
+                                channels = format.channelCount,
+                                trackNumber = audioCount,
+                            ),
+                        )
+                        audioSelected.add(group.isTrackSelected(i))
                     }
                 }
-                val label = format.label?.takeIf { it.isNotBlank() }
-                    ?: listOfNotNull(language, channels).joinToString(" ").ifBlank { "Audio ${globalIndex + 1}" }
-                list.add(AudioOption(globalIndex, label, group.isSelected && i == 0))
-                globalIndex++
+                C.TRACK_TYPE_TEXT -> {
+                    for (i in 0 until group.length) {
+                        val format = group.getTrackFormat(i)
+                        textCount++
+                        textLabels.add(
+                            TrackLabels.subtitle(
+                                label = format.label,
+                                language = format.language,
+                                mime = format.sampleMimeType,
+                                trackNumber = textCount,
+                            ),
+                        )
+                        textSelected.add(group.isTrackSelected(i))
+                    }
+                }
             }
         }
-        audioOptions = list
+        val uniqueAudio = TrackLabels.unique(audioLabels)
+        val uniqueSubtitles = TrackLabels.unique(textLabels)
+        audioOptions = uniqueAudio.mapIndexed { index, label ->
+            AudioOption(index, label, audioSelected[index])
+        }
+        subtitleOptions = uniqueSubtitles.mapIndexed { index, label ->
+            SubtitleOption(index, label, textSelected[index])
+        }
+    }
+
+    fun disableEmbeddedSubtitles() {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
+        subtitleOptions = subtitleOptions.map { it.copy(selected = false) }
     }
 
     fun selectAudio(option: AudioOption) {
@@ -233,13 +308,13 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
             if (group.type != C.TRACK_TYPE_AUDIO) continue
             for (i in 0 until group.length) {
                 if (counter == option.index) {
-                    val params = player.trackSelectionParameters.buildUpon()
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                         .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                         .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
                         .build()
-                    player.trackSelectionParameters = params
+                    audioOptions = audioOptions.map { it.copy(selected = it.index == option.index) }
                     vm.showStatus("Audio: ${option.label}")
-                    if (track.source != "file" && vm.settings.captionSettings.mode != "off") {
+                    if (track.source != "file" && subtitleOptions.none { it.selected } && vm.settings.captionSettings.mode != "off") {
                         controller.start(
                             item = currentRef.value,
                             position = player.currentPosition.coerceAtLeast(0L) / 1000.0,
@@ -248,11 +323,58 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                             onTrackChanged = { trackVersion++ },
                         )
                     }
+                    poke()
                     return
                 }
                 counter++
             }
         }
+    }
+
+    fun selectSubtitle(option: SubtitleOption) {
+        var counter = 0
+        for (group in player.currentTracks.groups) {
+            if (group.type != C.TRACK_TYPE_TEXT) continue
+            for (i in 0 until group.length) {
+                if (counter == option.index) {
+                    // Embedded container subtitles replace the sidecar/live overlay.
+                    controller.stop()
+                    track.unload()
+                    subtitleLines = emptyList()
+                    trackVersion++
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
+                        .build()
+                    subtitleOptions = subtitleOptions.map { it.copy(selected = it.index == option.index) }
+                    vm.showStatus("Subtitles: ${option.label}")
+                    poke()
+                    return
+                }
+                counter++
+            }
+        }
+    }
+
+    fun clearSubtitles() {
+        disableEmbeddedSubtitles()
+        track.unload()
+        subtitleLines = emptyList()
+        trackVersion++
+        if (vm.settings.captionSettings.mode != "off") {
+            controller.start(
+                item = currentRef.value,
+                position = player.currentPosition.coerceAtLeast(0L) / 1000.0,
+                fresh = true,
+                track = track,
+                onTrackChanged = { trackVersion++ },
+            )
+        } else {
+            controller.stop()
+        }
+        vm.showStatus("Subtitles off")
+        poke()
     }
 
     fun selectSpeed(value: Float) {
@@ -282,12 +404,11 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
     }
 
     fun toggleMute() {
-        val current = vm.settings.volume
-        if (current == 0) {
-            vm.updateSettings { it.copy(volume = 100) }
+        if (volumePercent == 0) {
+            setDeviceVolume(lastAudiblePercent.coerceAtLeast(1))
             vm.showStatus("Unmuted")
         } else {
-            vm.updateSettings { it.copy(volume = 0) }
+            setDeviceVolume(0)
             vm.showStatus("Muted")
         }
         poke()
@@ -305,12 +426,14 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                 if (parsed.isEmpty()) {
                     vm.showStatus("That file has no subtitle cues.")
                 } else {
+                    disableEmbeddedSubtitles()
                     controller.stop()
                     val name = com.myplayer.cinema.data.MediaRepository.displayNameOf(context, uri) ?: "Subtitles"
                     track.load(name, parsed)
                     subtitleLines = emptyList()
                     trackVersion++
                     vm.showStatus("Subtitles: ${parsed.size} lines")
+                    poke()
                 }
             }
         }
@@ -326,9 +449,16 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
         scrubMs = null
         dragHint = ""
         subtitleLines = emptyList()
+        audioOptions = emptyList()
+        subtitleOptions = emptyList()
         controller.stop(false)
         track.unload()
         trackVersion++
+        // Container subtitles stay hidden until picked from the Subtitles sheet.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
         player.setMediaItem(MediaItem.fromUri(item.uri), startMs)
         player.prepare()
         player.setPlaybackSpeed(vm.settings.speed)
@@ -349,7 +479,8 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
     LaunchedEffect(captionConfig) {
         if (captionConfig != lastCaptionConfig) {
             lastCaptionConfig = captionConfig
-            if (track.source != "file") {
+            val embeddedSubtitleActive = subtitleOptions.any { it.selected }
+            if (track.source != "file" && !embeddedSubtitleActive) {
                 val sec = player.currentPosition.coerceAtLeast(0L) / 1000.0
                 if (captionConfig.mode == "off") {
                     controller.stop()
@@ -376,7 +507,7 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) refreshAudioOptions()
+                if (state == Player.STATE_READY) refreshTrackOptions()
                 if (state == Player.STATE_ENDED) {
                     val item = currentRef.value
                     vm.store.clearResume(item.id)
@@ -390,8 +521,8 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                 }
             }
 
-            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-                refreshAudioOptions()
+            override fun onTracksChanged(tracks: Tracks) {
+                refreshTrackOptions(tracks)
             }
 
             override fun onAudioSessionIdChanged(sessionId: Int) {
@@ -454,12 +585,26 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
         }
     }
 
-    LaunchedEffect(settings.volume, settings.volumeBoost) {
-        val max = if (settings.volumeBoost) 150 else 100
-        if (settings.volume > max) {
-            vm.updateSettings { it.copy(volume = max) }
+    // Keep the player UI in sync when the phone's volume buttons or another app
+    // change the media volume while the player is open.
+    LaunchedEffect(audioManager, streamMin, streamMax) {
+        while (true) {
+            val actual = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }
+                .getOrNull()
+                ?.coerceIn(streamMin, streamMax)
+            if (actual != null && actual != volumeIndex) {
+                volumeIndex = actual
+                volumePercent = VolumeScale.percent(actual, streamMin, streamMax)
+                if (volumePercent > 0) lastAudiblePercent = volumePercent
+            }
+            delay(200)
         }
-        player.volume = settings.volume.coerceIn(0, max) / 100f
+    }
+
+    // Turning the boost off drops a boosted level back to the device maximum.
+    LaunchedEffect(settings.volumeBoost) {
+        val maxPercent = if (settings.volumeBoost) 150 else 100
+        if (volumePercent > maxPercent) setDeviceVolume(maxPercent)
     }
 
     DisposableEffect(audioSessionId) {
@@ -475,14 +620,9 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
         }
     }
 
-    LaunchedEffect(enhancer, settings.volume, settings.volumeBoost) {
+    LaunchedEffect(enhancer, settings.volumeBoost, volumePercent) {
         val effect = enhancer ?: return@LaunchedEffect
-        val ratio = settings.volume / 100.0
-        val gain = if (settings.volumeBoost && ratio > 1.0) {
-            (2000.0 * log10(ratio)).toInt().coerceIn(0, 600)
-        } else {
-            0
-        }
+        val gain = if (settings.volumeBoost) VolumeScale.boostGainMb(volumePercent) else 0
         runCatching {
             effect.setTargetGain(gain)
             effect.enabled = gain > 0
@@ -498,6 +638,12 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
         onDispose {
             bars?.show(WindowInsetsCompat.Type.systemBars())
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            // Hand brightness back to the phone's system setting.
+            if (window != null) {
+                val attrs = window.attributes
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = attrs
+            }
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
@@ -552,14 +698,6 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
             },
             modifier = Modifier.fillMaxSize(),
         )
-
-        if (brightness < 1f) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = ((1f - brightness) * 0.85f).coerceIn(0f, 0.72f))),
-            )
-        }
 
         if (subtitleLines.isNotEmpty()) {
             val subtitleSettings = settings.subtitleSettings
@@ -669,8 +807,8 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                     var totalDx = 0f
                     var totalDy = 0f
                     var basePos = 0L
-                    var baseBrightness = 1f
-                    var baseVolume = 100
+                    var baseBrightness = 100
+                    var baseVolume = 0
                     detectDragGestures(
                         onDragStart = { offset ->
                             startX = offset.x
@@ -678,8 +816,8 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                             totalDy = 0f
                             mode = 0
                             basePos = player.currentPosition.coerceAtLeast(0L)
-                            baseBrightness = brightness
-                            baseVolume = vm.settings.volume
+                            baseBrightness = brightnessPercent
+                            baseVolume = volumePercent
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
@@ -706,17 +844,22 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                                     }
                                 }
                                 2 -> {
-                                    val next = (baseBrightness + (-totalDy / height) * 0.9f).coerceIn(0.35f, 1f)
-                                    brightness = next
-                                    dragHint = "Brightness ${(next * 100).roundToInt()}%"
+                                    val next = (baseBrightness + (-totalDy / height) * 100f)
+                                        .roundToInt()
+                                        .coerceIn(1, 100)
+                                    if (next != brightnessPercent) {
+                                        brightnessPercent = next
+                                        applyWindowBrightness(next)
+                                    }
+                                    dragHint = "Brightness $brightnessPercent%"
                                 }
                                 3 -> {
                                     val max = if (vm.settings.volumeBoost) 150 else 100
-                                    val next = (baseVolume + (-totalDy / height) * max).roundToInt().coerceIn(0, max)
-                                    if (next != vm.settings.volume) {
-                                        vm.updateSettings { it.copy(volume = next) }
-                                    }
-                                    dragHint = "Volume $next%"
+                                    val next = (baseVolume + (-totalDy / height) * max)
+                                        .roundToInt()
+                                        .coerceIn(0, max)
+                                    if (next != volumePercent) setDeviceVolume(next)
+                                    dragHint = "Volume $volumePercent%"
                                 }
                                 else -> {}
                             }
@@ -751,7 +894,7 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                         ),
                     )
                     .padding(horizontal = 12.dp)
-                    .padding(top = 8.dp, bottom = 18.dp),
+                    .padding(top = 8.dp, bottom = 10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconBtn(Icons.Rounded.ArrowBack, "Close player", { closePlayer() })
@@ -776,28 +919,14 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                         )
                     }
                     IconBtn(
-                        icon = if (settings.volume == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                        contentDescription = if (settings.volume == 0) "Unmute" else "Mute",
+                        icon = if (volumePercent == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                        contentDescription = if (volumePercent == 0) "Unmute" else "Mute",
                         onClick = { toggleMute() },
                     )
-                    Spacer(Modifier.width(6.dp))
-                    IconBtn(
-                        icon = Icons.Rounded.MoreVert,
-                        contentDescription = "Playback options",
-                        onClick = {
-                            sheet = "all"
-                            poke()
-                        },
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
                     Slider(
-                        value = settings.volume.coerceIn(0, maxVolume).toFloat(),
+                        value = volumePercent.coerceIn(0, maxVolume).toFloat(),
                         onValueChange = { value ->
-                            vm.updateSettings { it.copy(volume = value.roundToInt().coerceIn(0, maxVolume)) }
+                            setDeviceVolume(value.roundToInt())
                             poke()
                         },
                         valueRange = 0f..maxVolume.toFloat(),
@@ -806,14 +935,23 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                             activeTrackColor = CinemaColors.Accent,
                             inactiveTrackColor = Color.White.copy(alpha = 0.24f),
                         ),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.width(76.dp),
                     )
                     Text(
-                        text = "${settings.volume.coerceIn(0, maxVolume)}%",
+                        text = "${volumePercent.coerceIn(0, maxVolume)}%",
                         color = CinemaColors.InkDim,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.width(42.dp),
+                        modifier = Modifier.width(30.dp),
+                    )
+                    IconBtn(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = "Playback options",
+                        onClick = {
+                            refreshTrackOptions()
+                            sheet = "all"
+                            poke()
+                        },
                     )
                 }
             }
@@ -881,12 +1019,13 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.Start,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PillButton(
                         text = "Subtitles",
                         onClick = {
+                            refreshTrackOptions()
                             sheet = "subtitles"
                             poke()
                         },
@@ -896,6 +1035,7 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                     PillButton(
                         text = "Audio",
                         onClick = {
+                            refreshTrackOptions()
                             sheet = "audio"
                             poke()
                         },
@@ -1030,28 +1170,24 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
             onSelectSpeed = { value -> selectSpeed(value) },
             audioOptions = audioOptions,
             onSelectAudio = { option -> selectAudio(option) },
+            subtitleOptions = subtitleOptions,
+            onSelectSubtitle = { option -> selectSubtitle(option) },
             onPickSubtitle = { subtitlePicker.launch(arrayOf("*/*")) },
-            onClearSubtitle = {
-                track.unload()
-                subtitleLines = emptyList()
-                trackVersion++
-                if (vm.settings.captionSettings.mode != "off") {
-                    controller.start(
-                        item = currentRef.value,
-                        position = player.currentPosition.coerceAtLeast(0L) / 1000.0,
-                        fresh = true,
-                        track = track,
-                        onTrackChanged = { trackVersion++ },
-                    )
-                }
-                vm.showStatus("Subtitles off")
-            },
+            onClearSubtitle = { clearSubtitles() },
             hasFileSubtitle = track.source == "file",
             subtitleName = track.name,
             subtitleCount = track.count,
             captionStateText = liveCaptionState(),
         )
     }
+}
+
+/** Current system brightness on the standard 0..255 scale, expressed as 1..100%. */
+private fun systemBrightnessPercent(context: Context): Int {
+    val raw = runCatching {
+        AndroidSettings.System.getInt(context.contentResolver, AndroidSettings.System.SCREEN_BRIGHTNESS)
+    }.getOrDefault(128)
+    return (raw.coerceIn(0, 255) * 100f / 255f).roundToInt().coerceIn(1, 100)
 }
 
 @Composable

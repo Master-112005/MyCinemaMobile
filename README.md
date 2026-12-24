@@ -27,13 +27,16 @@ yourself.
   items; SAF documents are deleted through their tree grant).
 - **Player** — Media3 ExoPlayer with a custom touch-first Compose surface:
   auto-hiding controls (3.2 s), resume with a **Start over** pill, 0.5×–2×
-  speed, contain/cover fit, orientation lock, wake lock, 150% volume boost
-  (`LoudnessEnhancer`), audio-track switching from the container, SRT/VTT
-  sidecar subtitles with position/size settings, and next/previous in the
-  current shelf.
+  speed, contain/cover fit, orientation lock, wake lock, the phone's real media
+  volume (with an optional 150% `LoudnessEnhancer` boost), the phone's real
+  screen brightness while the player is open, audio-track switching and
+  embedded subtitle tracks from the container (each listed with language,
+  codec and channels), SRT/VTT sidecar subtitles with position/size settings,
+  and next/previous in the current shelf.
 - **Gestures** — tap controls (or play/pause if *Tap to play or pause* is on),
-  double-tap ±10 s, horizontal drag to scrub, edge swipes for brightness and
-  volume, long-press right for 2× speed / left for 2× rewind. See [Gestures](#gestures).
+  double-tap ±10 s, horizontal drag to scrub, edge swipes for screen brightness
+  and device media volume, long-press right for 2× speed / left for 2× rewind.
+  See [Gestures](#gestures).
 - **Live captions** — on-device speech-to-text and translation with
   sherpa-onnx Whisper: English, Japanese → English, Korean → English, or
   auto-detect → English. Runs offline after a one-time ~150 MB / ~370 MB model
@@ -121,8 +124,8 @@ Never commit a keystore, password or base64 copy.
 The version lives in two lines at the top of `app/build.gradle.kts`:
 
 ```kotlin
-val appVersionName = "1.2.8"
-val appVersionCode = 10208
+val appVersionName = "1.2.9"
+val appVersionCode = 10209
 ```
 
 Bump both for every release (`versionCode` must always increase). The workflow
@@ -203,8 +206,8 @@ model details.
 | Tap | Show/hide controls (play/pause when *Tap to play or pause* is on) |
 | Double-tap left / right | −10 s / +10 s |
 | Horizontal drag on the video | Scrub proportionally; applies on release |
-| Vertical drag on the far left | Picture brightness (35%–100% dark overlay) |
-| Vertical drag on the far right | Volume (0–100%, or up to 150% with boost) |
+| Vertical drag on the far left | Screen brightness (1%–100% of the real backlight, restored on exit) |
+| Vertical drag on the far right | Device media volume (0–100%, or up to 150% with boost) |
 | Long-press right half | Play at 2× while held |
 | Long-press left half | Rewind the picture at 2× while held |
 | Drag the bottom timeline | Scrub with buffered-rail preview; seeks on release |
@@ -212,6 +215,13 @@ model details.
 
 Edge strips are the outer 16% of each side. Speed, fit, audio track, subtitles,
 rotation lock and volume boost are in the player's menu sheet.
+
+Brightness is applied to the player window (`screenBrightness`), so it changes
+the physical screen while you watch without needing the `WRITE_SETTINGS`
+permission and hands control back to the system setting when you leave the
+player. Volume changes the system `STREAM_MUSIC` volume directly (the slider,
+mute button and hardware volume keys stay in sync); levels above 100% keep the
+stream at maximum and add `LoudnessEnhancer` gain on top.
 
 ## Selecting videos
 
@@ -228,7 +238,7 @@ plus cache directories:
 
 | Key | Contents |
 | --- | --- |
-| `mycinema.settings` | tap-to-toggle, launch update check, speed, volume and boost, fit mode, subtitle position/size, caption mode/model |
+| `mycinema.settings` | tap-to-toggle, launch update check, speed, volume boost, fit mode, subtitle position/size, caption mode/model |
 | `mycinema.resume` | `{ [itemId]: { position, duration, updatedAt } }`, capped at 400 entries |
 | `mycinema.folders` | SAF tree URIs added in Settings |
 | `mycinema.durations` | durations learned from SAF videos during playback |

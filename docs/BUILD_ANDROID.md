@@ -128,8 +128,8 @@ secret into `$RUNNER_TEMP` and maps it to the `MYCINEMA_*` variables above.
 Edit the two values at the top of `app/build.gradle.kts`:
 
 ```kotlin
-val appVersionName = "1.2.8"
-val appVersionCode = 10208
+val appVersionName = "1.2.9"
+val appVersionCode = 10209
 ```
 
 The workflow reads both with `sed`, names artifacts `MyCinema-<version>.apk`,

@@ -46,7 +46,6 @@ class Store(context: Context) {
                 checkUpdates = obj.optBoolean("checkUpdates", defaults.checkUpdates),
                 speed = obj.optDouble("speed", defaults.speed.toDouble()).toFloat().takeIf { it.isFinite() && it > 0f }
                     ?: defaults.speed,
-                volume = obj.optInt("volume", defaults.volume).coerceIn(0, 150),
                 volumeBoost = obj.optBoolean("volumeBoost", defaults.volumeBoost),
                 fitMode = obj.optString("fitMode", defaults.fitMode).let { if (it == "cover") "cover" else "contain" },
                 subtitleSettings = SubtitleSettings(
@@ -66,7 +65,6 @@ class Store(context: Context) {
             .put("tapToToggle", settings.tapToToggle)
             .put("checkUpdates", settings.checkUpdates)
             .put("speed", settings.speed.toDouble())
-            .put("volume", settings.volume)
             .put("volumeBoost", settings.volumeBoost)
             .put("fitMode", settings.fitMode)
             .put(
