@@ -123,10 +123,9 @@ fun LibraryScreen(vm: CinemaViewModel) {
     var settingsOpen by remember { mutableStateOf(false) }
     var confirmOpen by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selecting by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingDelete?>(null) }
     var permissionAsked by remember { mutableStateOf(false) }
-
-    val selecting = selected.isNotEmpty()
 
     val mediaPermissions = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -152,6 +151,7 @@ fun LibraryScreen(vm: CinemaViewModel) {
         val pending = pendingDelete
         pendingDelete = null
         selected = emptySet()
+        selecting = false
         if (pending != null) {
             vm.onSystemDeleteResult(pending.ids, pending.documents, result.resultCode == Activity.RESULT_OK)
         }
@@ -186,7 +186,10 @@ fun LibraryScreen(vm: CinemaViewModel) {
         }
     }
 
-    BackHandler(enabled = selecting) { selected = emptySet() }
+    BackHandler(enabled = selecting) {
+        selecting = false
+        selected = emptySet()
+    }
     BackHandler(enabled = !selecting && searchOpen) {
         searchOpen = false
         query = ""
@@ -200,19 +203,25 @@ fun LibraryScreen(vm: CinemaViewModel) {
     val groups = remember(filtered) { LibraryLogic.groupByFolder(filtered) }
     val release = vm.visibleRelease()
 
+    fun closeSelection() {
+        selecting = false
+        selected = emptySet()
+    }
+
     fun toggleSelection(id: String) {
         selected = if (id in selected) selected - id else selected + id
     }
 
-    fun onCardClick(item: VideoItem, queue: List<VideoItem>) {
-        if (selecting) toggleSelection(item.id) else vm.play(item, queue)
-    }
-
     fun onCardLongClick(item: VideoItem) {
+        // Long-press enters selection mode and selects the pressed card. The mode
+        // stays active until it is closed explicitly, so a tap can never launch a
+        // video while the selection bar is showing.
+        selecting = true
         toggleSelection(item.id)
     }
 
     fun shareSelected() {
+        if (selected.isEmpty()) return
         val items = vm.videos.filter { it.id in selected }
         val activity = context.findActivity()
         if (activity == null) {
@@ -221,10 +230,14 @@ fun LibraryScreen(vm: CinemaViewModel) {
             runCatching { vm.repo.shareVideos(activity, items) }
                 .onFailure { vm.showStatus(it.message ?: "These videos cannot be shared.") }
         }
-        selected = emptySet()
+        closeSelection()
     }
 
     fun startDelete() {
+        if (selected.isEmpty()) {
+            confirmOpen = false
+            return
+        }
         val items = vm.videos.filter { it.id in selected }
         val media = items.filter { item ->
             runCatching { Uri.parse(item.uri).authority == MediaStore.AUTHORITY }.getOrDefault(false)
@@ -240,7 +253,7 @@ fun LibraryScreen(vm: CinemaViewModel) {
             }
         }
         confirmOpen = false
-        selected = emptySet()
+        closeSelection()
         vm.deleteDirect(items)
     }
 
@@ -249,7 +262,7 @@ fun LibraryScreen(vm: CinemaViewModel) {
             if (selecting) {
                 SelectionBar(
                     count = selected.size,
-                    onClose = { selected = emptySet() },
+                    onClose = { closeSelection() },
                     onShare = { shareSelected() },
                     onDelete = { confirmOpen = true },
                 )
@@ -295,8 +308,9 @@ fun LibraryScreen(vm: CinemaViewModel) {
                 query = query,
                 selecting = selecting,
                 selected = selected,
-                onCardClick = ::onCardClick,
-                onCardLongClick = ::onCardLongClick,
+                onOpen = { item, queue -> vm.play(item, queue) },
+                onToggleSelect = { id -> toggleSelection(id) },
+                onLongSelect = ::onCardLongClick,
                 onRequestPermission = { permissionLauncher.launch(mediaPermissions) },
                 onAddFolder = { folderLauncher.launch(null) },
             )
@@ -379,23 +393,6 @@ private fun LibraryTopBar(searchOpen: Boolean, onSearch: () -> Unit, onSettings:
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val markShape = RoundedCornerShape(9.dp)
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(markShape)
-                .background(Brush.verticalGradient(listOf(Color(0xFFF3F6FA), Color(0xFFB9C4D4))))
-                .border(1.dp, CinemaColors.HairStrong, markShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayCircle,
-                contentDescription = null,
-                tint = CinemaColors.OnAccent,
-                modifier = Modifier.size(21.dp),
-            )
-        }
-        Spacer(Modifier.width(10.dp))
         Text(
             text = "MyCinema",
             color = CinemaColors.Ink,
@@ -428,15 +425,15 @@ private fun SelectionBar(count: Int, onClose: () -> Unit, onShare: () -> Unit, o
         IconBtn(icon = Icons.Rounded.Close, contentDescription = "Cancel selection", onClick = onClose)
         Spacer(Modifier.width(10.dp))
         Text(
-            text = "$count selected",
+            text = if (count == 0) "Select videos" else "$count selected",
             color = CinemaColors.Ink,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
-        PillButton(text = "Share", onClick = onShare, icon = Icons.Rounded.Share)
+        PillButton(text = "Share", onClick = onShare, enabled = count > 0, icon = Icons.Rounded.Share)
         Spacer(Modifier.width(6.dp))
-        PillButton(text = "Delete", onClick = onDelete, danger = true, icon = Icons.Rounded.Delete)
+        PillButton(text = "Delete", onClick = onDelete, enabled = count > 0, danger = true, icon = Icons.Rounded.Delete)
     }
 }
 
@@ -561,8 +558,9 @@ private fun LibraryContent(
     query: String,
     selecting: Boolean,
     selected: Set<String>,
-    onCardClick: (VideoItem, List<VideoItem>) -> Unit,
-    onCardLongClick: (VideoItem) -> Unit,
+    onOpen: (VideoItem, List<VideoItem>) -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onLongSelect: (VideoItem) -> Unit,
     onRequestPermission: () -> Unit,
     onAddFolder: () -> Unit,
 ) {
@@ -600,8 +598,9 @@ private fun LibraryContent(
                     vm = vm,
                     selecting = selecting,
                     selected = selected,
-                    onCardClick = onCardClick,
-                    onCardLongClick = onCardLongClick,
+                    onOpen = onOpen,
+                    onToggleSelect = onToggleSelect,
+                    onLongSelect = onLongSelect,
                 )
             }
         }
@@ -616,8 +615,9 @@ private fun LibraryContent(
                     vm = vm,
                     selecting = selecting,
                     selected = selected,
-                    onCardClick = onCardClick,
-                    onCardLongClick = onCardLongClick,
+                    onOpen = onOpen,
+                    onToggleSelect = onToggleSelect,
+                    onLongSelect = onLongSelect,
                 )
             }
         }
@@ -634,8 +634,9 @@ private fun Shelf(
     vm: CinemaViewModel,
     selecting: Boolean,
     selected: Set<String>,
-    onCardClick: (VideoItem, List<VideoItem>) -> Unit,
-    onCardLongClick: (VideoItem) -> Unit,
+    onOpen: (VideoItem, List<VideoItem>) -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onLongSelect: (VideoItem) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
         Row(
@@ -684,8 +685,10 @@ private fun Shelf(
                     selecting = selecting,
                     selected = item.id in selected,
                     thumbnail = { vm.repo.thumbnail(item) },
-                    onClick = { onCardClick(item, queue) },
-                    onLongClick = { onCardLongClick(item) },
+                    onClick = {
+                        if (selecting) onToggleSelect(item.id) else onOpen(item, queue)
+                    },
+                    onLongClick = { onLongSelect(item) },
                 )
             }
         }
@@ -707,7 +710,7 @@ private fun VideoCard(
     val image by produceState<ImageBitmap?>(initialValue = null, key1 = item.id) {
         value = runCatching { thumbnail() }.getOrNull()
     }
-    val posterShape = RoundedCornerShape(14.dp)
+    val posterShape = RoundedCornerShape(16.dp)
     val leftText = when {
         duration > 0 && resume != null -> "${timeText(duration)} \u00B7 ${timeText((resume.duration - resume.position).coerceAtLeast(0.0))} left"
         duration > 0 -> timeText(duration)
@@ -717,8 +720,8 @@ private fun VideoCard(
 
     Column(
         modifier = Modifier
-            .width(164.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .width(214.dp)
+            .clip(RoundedCornerShape(18.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
         Box(
@@ -747,7 +750,7 @@ private fun VideoCard(
                         Icons.Rounded.Movie,
                         contentDescription = null,
                         tint = Color.White.copy(alpha = 0.22f),
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(38.dp),
                     )
                 }
             }
@@ -760,15 +763,15 @@ private fun VideoCard(
                 Text(
                     text = leftText,
                     color = Color.White,
-                    fontSize = 10.sp,
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
             if (resume != null && resume.duration > 0) {
@@ -783,8 +786,8 @@ private fun VideoCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(24.dp)
+                        .padding(10.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
                         .background(if (selected) CinemaColors.Accent else Color.Black.copy(alpha = 0.45f))
                         .border(1.5.dp, if (selected) CinemaColors.Accent else Color.White.copy(alpha = 0.7f), CircleShape),
@@ -795,19 +798,19 @@ private fun VideoCard(
                             Icons.Rounded.Check,
                             contentDescription = "Selected",
                             tint = CinemaColors.OnAccent,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = item.title,
             color = CinemaColors.Ink,
-            fontSize = 12.5.sp,
+            fontSize = 13.5.sp,
             fontWeight = FontWeight.SemiBold,
-            lineHeight = 16.sp,
+            lineHeight = 18.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp),

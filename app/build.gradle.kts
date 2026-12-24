@@ -7,8 +7,8 @@ plugins {
 }
 
 // The Kotlin-native app version. The release workflow reads these two values.
-val appVersionName = "1.2.9"
-val appVersionCode = 10209
+val appVersionName = "1.3.0"
+val appVersionCode = 10300
 
 val releaseKeystore: String? = System.getenv("MYCINEMA_KEYSTORE")
 

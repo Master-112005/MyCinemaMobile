@@ -1,5 +1,6 @@
 package com.myplayer.cinema.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -17,11 +19,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +40,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.myplayer.cinema.CinemaViewModel
@@ -220,6 +232,101 @@ fun SegmentedOptions(
         )
         OptionChips(options = options, selected = selected, onSelect = onSelect)
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+/**
+ * One-tap dropdown selector used for subtitle and live-caption options.
+ * Shows the current value in a compact row and opens a dark menu of choices.
+ */
+@Composable
+fun DropdownSettingRow(
+    label: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selected }?.second ?: selected
+    val shape = RoundedCornerShape(12.dp)
+    Box(modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.05f))
+                .clickable { expanded = true }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label.uppercase(),
+                color = CinemaColors.Muted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = selectedLabel,
+                color = CinemaColors.Ink,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = "Change ${label.lowercase()}",
+                tint = CinemaColors.InkDim,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.widthIn(min = 200.dp),
+            shape = RoundedCornerShape(14.dp),
+            containerColor = CinemaColors.SurfaceHigh,
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.dp, CinemaColors.HairStrong),
+        ) {
+            for ((value, text) in options) {
+                val isSelected = value == selected
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = text,
+                            color = if (isSelected) CinemaColors.Ink else CinemaColors.InkDim,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = CinemaColors.Accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                )
+            }
+        }
     }
 }
 
@@ -432,30 +539,17 @@ fun CaptionControls(
             title = "Live captions",
             subtitle = stateText,
         )
-        Column(Modifier.padding(horizontal = 14.dp)) {
-            Text(
-                text = "LANGUAGE",
-                color = CinemaColors.Muted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.9.sp,
-                modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
-            )
-            OptionChips(
+        Column(Modifier.padding(horizontal = 12.dp)) {
+            Spacer(Modifier.height(2.dp))
+            DropdownSettingRow(
+                label = "Language",
                 options = CAPTION_MODES.map { it.value to it.label },
                 selected = config.mode,
                 onSelect = { value -> vm.updateCaptionSettings { it.copy(mode = value) } },
             )
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = "MODEL",
-                color = CinemaColors.Muted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.9.sp,
-                modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
-            )
-            OptionChips(
+            Spacer(Modifier.height(8.dp))
+            DropdownSettingRow(
+                label = "Model",
                 options = models.map { it.id to (it.label + if (it.installed) " \u2713" else "") },
                 selected = config.model,
                 onSelect = { value -> vm.updateCaptionSettings { it.copy(model = value) } },

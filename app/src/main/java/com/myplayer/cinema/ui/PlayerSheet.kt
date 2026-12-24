@@ -1,13 +1,9 @@
 package com.myplayer.cinema.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,14 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -33,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,56 +112,15 @@ fun PlaybackSheet(
                                 modifier = Modifier.padding(16.dp),
                             )
                         } else {
-                            audioOptions.forEachIndexed { index, option ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onSelectAudio(option) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.06f)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.MusicNote,
-                                            contentDescription = null,
-                                            tint = CinemaColors.InkDim,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(
-                                        text = option.label,
-                                        color = CinemaColors.Ink,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = if (option.selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (option.selected) {
-                                        Icon(
-                                            Icons.Rounded.Check,
-                                            contentDescription = "Selected",
-                                            tint = CinemaColors.Accent,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
-                                if (index != audioOptions.lastIndex) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(1.dp)
-                                            .background(CinemaColors.Hair),
-                                    )
-                                }
-                            }
+                            val current = audioOptions.firstOrNull { it.selected } ?: audioOptions.first()
+                            DropdownSettingRow(
+                                label = "Track",
+                                options = audioOptions.map { it.index.toString() to it.label },
+                                selected = current.index.toString(),
+                                onSelect = { value ->
+                                    audioOptions.firstOrNull { it.index.toString() == value }?.let(onSelectAudio)
+                                },
+                            )
                         }
                     }
                 }
@@ -357,7 +308,7 @@ private fun SubtitleSettingsGroup(
 
         SheetDivider()
         Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-            CompactChoiceRow(
+            DropdownSettingRow(
                 label = "Position",
                 options = SUBTITLE_POSITIONS,
                 selected = subtitleSettings.position,
@@ -366,7 +317,7 @@ private fun SubtitleSettingsGroup(
                 },
             )
             Spacer(Modifier.height(7.dp))
-            CompactChoiceRow(
+            DropdownSettingRow(
                 label = "Size",
                 options = SUBTITLE_SIZES,
                 selected = subtitleSettings.size,
@@ -375,57 +326,6 @@ private fun SubtitleSettingsGroup(
                 },
             )
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CompactChoiceRow(
-    label: String,
-    options: List<Pair<String, String>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = label.uppercase(),
-            color = CinemaColors.Muted,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.width(58.dp),
-        )
-        FlowRow(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for ((value, text) in options) {
-                CompactChip(text = text, selected = value == selected, onClick = { onSelect(value) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(50)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) CinemaColors.Accent else Color.White.copy(alpha = 0.07f))
-            .then(if (selected) Modifier else Modifier.border(1.dp, CinemaColors.Hair, shape))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (selected) CinemaColors.OnAccent else CinemaColors.InkDim,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
     }
 }
 

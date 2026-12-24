@@ -11,9 +11,11 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,8 +47,6 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -60,11 +60,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -923,19 +927,14 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                         contentDescription = if (volumePercent == 0) "Unmute" else "Mute",
                         onClick = { toggleMute() },
                     )
-                    Slider(
-                        value = volumePercent.coerceIn(0, maxVolume).toFloat(),
-                        onValueChange = { value ->
-                            setDeviceVolume(value.roundToInt())
+                    VolumeSeekBar(
+                        percent = volumePercent.coerceIn(0, maxVolume),
+                        maxPercent = maxVolume,
+                        onPercentChange = { value ->
+                            setDeviceVolume(value)
                             poke()
                         },
-                        valueRange = 0f..maxVolume.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = CinemaColors.Ink,
-                            activeTrackColor = CinemaColors.Accent,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                        ),
-                        modifier = Modifier.width(76.dp),
+                        modifier = Modifier.width(84.dp),
                     )
                     Text(
                         text = "${volumePercent.coerceIn(0, maxVolume)}%",
@@ -1041,7 +1040,7 @@ fun PlayerScreen(vm: CinemaViewModel, session: PlaybackSession) {
                         },
                         icon = Icons.Rounded.MusicNote,
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.weight(1f))
                     IconBtn(
                         icon = Icons.Rounded.ScreenRotation,
                         contentDescription = "Lock landscape",
@@ -1188,6 +1187,79 @@ private fun systemBrightnessPercent(context: Context): Int {
         AndroidSettings.System.getInt(context.contentResolver, AndroidSettings.System.SCREEN_BRIGHTNESS)
     }.getOrDefault(128)
     return (raw.coerceIn(0, 255) * 100f / 255f).roundToInt().coerceIn(1, 100)
+}
+
+/**
+ * Compact volume seeker styled like [TimelineBar]: thin rounded rail, white
+ * circular thumb and the accent fill. Tap or drag anywhere on the bar.
+ */
+@Composable
+private fun VolumeSeekBar(
+    percent: Int,
+    maxPercent: Int,
+    onPercentChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val limit = maxPercent.coerceAtLeast(1)
+    val fraction = (percent.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
+    val onChange by rememberUpdatedState(onPercentChange)
+    val limitState by rememberUpdatedState(limit)
+    var dragging by remember { mutableStateOf(false) }
+    val insetPx = with(LocalDensity.current) { 8.dp.toPx() }
+
+    fun percentAt(x: Float, width: Int): Int {
+        val usable = (width - insetPx * 2f).coerceAtLeast(1f)
+        val f = ((x - insetPx) / usable).coerceIn(0f, 1f)
+        return (f * limitState).roundToInt().coerceIn(0, limitState)
+    }
+
+    Canvas(
+        modifier = modifier
+            .height(30.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    if (size.width > 0) onChange(percentAt(offset.x, size.width))
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        if (size.width > 0) onChange(percentAt(offset.x, size.width))
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        if (size.width > 0) onChange(percentAt(change.position.x, size.width))
+                    },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
+                )
+            },
+    ) {
+        val centerY = size.height / 2f
+        val trackHeight = 4.dp.toPx()
+        val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+        val railWidth = (size.width - insetPx * 2f).coerceAtLeast(1f)
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.2f),
+            topLeft = Offset(insetPx, centerY - trackHeight / 2f),
+            size = Size(railWidth, trackHeight),
+            cornerRadius = corner,
+        )
+        if (fraction > 0f) {
+            drawRoundRect(
+                color = CinemaColors.Accent,
+                topLeft = Offset(insetPx, centerY - trackHeight / 2f),
+                size = Size(railWidth * fraction, trackHeight),
+                cornerRadius = corner,
+            )
+        }
+        drawCircle(
+            color = Color.White,
+            radius = (if (dragging) 7.dp.toPx() else 6.dp.toPx()),
+            center = Offset(insetPx + railWidth * fraction, centerY),
+        )
+    }
 }
 
 @Composable

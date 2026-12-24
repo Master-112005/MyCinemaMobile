@@ -124,8 +124,8 @@ Never commit a keystore, password or base64 copy.
 The version lives in two lines at the top of `app/build.gradle.kts`:
 
 ```kotlin
-val appVersionName = "1.2.9"
-val appVersionCode = 10209
+val appVersionName = "1.3.0"
+val appVersionCode = 10300
 ```
 
 Bump both for every release (`versionCode` must always increase). The workflow
